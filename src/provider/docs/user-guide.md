@@ -24,6 +24,7 @@ go test ./...                         # 信封加密、配置三段式、第三�
 | `QTCLOUD_OSS_ACCESS_KEY_SECRET` | — | 同上 |
 | `QTCLOUD_MEDIA_LOG_FORMAT` | `text` | 日志格式：`text` / `json`（容器里用 `json`） |
 | `QTCLOUD_MEDIA_SECRET_KEY` | —（不加密） | 账号表加密密钥：64 位 hex（`openssl rand -hex 32`）。配置则账号落盘为 `enc:v1:` 密文；密文在而 key 缺失/不对则拒绝启动 |
+| `QTCLOUD_MEDIA_FEATURE_WECHAT` | 关 | 微信公众号功能开关：`on`/`1`/`true` 才启用；关着时 `/publish`、`/articles`、`/oauth/*` 一律 503 `feature_disabled`，账号存取不受影响 |
 | `QTCLOUD_MEDIA_COMPONENT_APPID` | — | 第三方平台 appid；与下面四项**要么全配、要么全不配** |
 | `QTCLOUD_MEDIA_COMPONENT_APPSECRET` | — | 第三方平台 appsecret |
 | `QTCLOUD_MEDIA_COMPONENT_TOKEN` | — | 授权事件接收 URL 的消息校验 Token |
@@ -32,6 +33,18 @@ go test ./...                         # 信封加密、配置三段式、第三�
 | `QTCLOUD_MEDIA_STATE_DIR` | `~/.local/state/qtcloud-media` | 与 CLI 共用的本地正本目录（草稿接力 meta、旧账号迁移来源） |
 | `QTCLOUD_MEDIA_DATA_DIR` | `~/.local/share/qtcloud-media` | 与 CLI 共用的数据目录 |
 | `CONFIG_PATH` | — | JSON 配置文件，字段名与上表一致（小写下划线） |
+
+## 功能开关
+
+微信公众号相关能力默认**关闭**：`/publish`、`GET /articles`、`/articles/{id}`、`/oauth/authorize/{name}`、`/oauth/callback/{name}` 一律返回 503 `feature_disabled`。账号存取（`/accounts`）、发布记录（`/records`）、`/health` 不受影响，`/health` 的 `features.wechat` 报当前状态。
+
+启用：
+
+```bash
+QTCLOUD_MEDIA_FEATURE_WECHAT=on go run ./cmd/qtcloud-media-provider
+```
+
+关着的时候第三方平台推送仍回 `success`（`/component/event` 不参与开关），避免微信侧重试堆积。
 
 ## 账号表加密
 

@@ -25,6 +25,7 @@
 
 ### 新增
 
+- 微信公众号功能开关 `QTCLOUD_MEDIA_FEATURE_WECHAT`（默认关）：关着时 `/publish`、`/articles`、`/articles/{id}`、`/oauth/*` 一律 503 `feature_disabled`，账号存取与发布记录不受影响；`/health` 新增 `features.wechat` 报状态；第三方平台推送仍回 `success` 避免微信侧重试堆积
 - 账号表信封加密：AES-256-GCM，密钥走 `QTCLOUD_MEDIA_SECRET_KEY`（64 位 hex），store 落 `enc:v1:` 密文——盘/备份/桶对象单独失守拿不到 AppSecret；无 key 保持明文并警告（兼容旧存储），配 key 后启动即把残留明文就地转密文，密文无 key 或 key 不对拒绝启动；`/health` 新增 `accounts_encrypted`、启动日志新增 `secrets` 字段可核验；方案说明见 `docs/dev-guide/secret.md`
 - 第三方平台（服务商）扫码授权托管：`GET /oauth/authorize/{name}` 跳授权页、`GET /oauth/callback/{name}` 授权码换刷新令牌落库、`POST /component/event` 收 `component_verify_ticket` 与授权变更推送（签名校验 + AES-256-CBC 解密）；账号只存 `authorizer_refresh_token`，每 2h 换 `authorizer_access_token` 并缓存，刷新令牌被轮换时自动写回；`/health` 的 `component.configured` / `component.ticket` 可核验；前提与权限集（7 群发与通知 + 11 素材管理）见 `docs/api-references/component.md`
 - 账号录入两条路：`PUT /accounts/{name}` 接受 `app_secret`（手动）或 `refresh_token`（托管），两者都没给报 400

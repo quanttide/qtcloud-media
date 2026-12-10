@@ -25,12 +25,27 @@ func (s *State) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"version":            Version,
 		"store":              s.Records.Driver(),
 		"accounts_encrypted": s.Key != nil,
+		"features": map[string]any{
+			"wechat": s.Cfg.FeatureWechat,
+		},
 		"component": map[string]any{
 			"configured": s.Comp != nil,
 			"ticket":     s.ticket() != "",
 		},
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// requireWechat 微信公众号功能开关闸门：关着时一律 503，不区分具体动作。
+func (s *State) requireWechat() error {
+	if s.Cfg.FeatureWechat {
+		return nil
+	}
+	return &Error{
+		Status:  http.StatusServiceUnavailable,
+		Code:    "feature_disabled",
+		Message: "微信公众号功能已关闭（需 QTCLOUD_MEDIA_FEATURE_WECHAT=on 才启用）；账号存取不受影响",
+	}
 }
 
 // ── accounts ────────────────────────────────────────────────
@@ -100,6 +115,10 @@ type publishReq struct {
 }
 
 func (s *State) handlePublish(w http.ResponseWriter, r *http.Request) {
+	if err := s.requireWechat(); err != nil {
+		writeError(w, err)
+		return
+	}
 	var req publishReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, BadRequest("invalid_json", err.Error()))
@@ -237,6 +256,10 @@ func (s *State) handleListRecords(w http.ResponseWriter, _ *http.Request) {
 // ── 历史文章 ────────────────────────────────────────────────
 
 func (s *State) handleListArticles(w http.ResponseWriter, r *http.Request) {
+	if err := s.requireWechat(); err != nil {
+		writeError(w, err)
+		return
+	}
 	q := r.URL.Query()
 	account, err := s.loadAccount(q.Get("account"))
 	if err != nil {
@@ -276,6 +299,10 @@ func (s *State) handleListArticles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *State) handleGetArticle(w http.ResponseWriter, r *http.Request) {
+	if err := s.requireWechat(); err != nil {
+		writeError(w, err)
+		return
+	}
 	q := r.URL.Query()
 	account, err := s.loadAccount(q.Get("account"))
 	if err != nil {
@@ -309,6 +336,10 @@ func (s *State) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if err := s.requireWechat(); err != nil {
+		writeError(w, err)
+		return
+	}
 	if s.Comp == nil {
 		writeError(w, Internal("本服务未配置第三方平台（QTCLOUD_MEDIA_COMPONENT_*），只能用 account set 手动录入"))
 		return
@@ -329,6 +360,10 @@ func (s *State) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 func (s *State) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	code := r.URL.Query().Get("auth_code")
+	if err := s.requireWechat(); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := checkName(name); err != nil {
 		writeError(w, err)
 		return

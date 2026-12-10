@@ -24,6 +24,18 @@ func testConfig(t *testing.T, secretKey string) *config.Config {
 	return cfg
 }
 
+// newWechatState 开关打开的 state（校验类用例用；默认关的闸门另有专门用例）。
+func newWechatState(t *testing.T, secretKey string) *State {
+	t.Helper()
+	cfg := testConfig(t, secretKey)
+	cfg.FeatureWechat = true
+	state, err := NewState(cfg)
+	if err != nil {
+		t.Fatalf("建 state 失败：%v", err)
+	}
+	return state
+}
+
 func newTestState(t *testing.T, secretKey string) *State {
 	t.Helper()
 	state, err := NewState(testConfig(t, secretKey))
@@ -188,7 +200,7 @@ func TestLegacyAccountsMigrateIntoStore(t *testing.T) {
 }
 
 func TestPublishRejectsMarkdown(t *testing.T) {
-	state := newTestState(t, hexKey)
+	state := newWechatState(t, hexKey)
 	rec := do(t, Router(state), http.MethodPost, "/publish",
 		`{"account":"main","title":"t","markdown":"# hi"}`)
 	if rec.Code != http.StatusBadRequest {
@@ -200,7 +212,7 @@ func TestPublishRejectsMarkdown(t *testing.T) {
 }
 
 func TestPublishRequiresHtml(t *testing.T) {
-	state := newTestState(t, hexKey)
+	state := newWechatState(t, hexKey)
 	rec := do(t, Router(state), http.MethodPost, "/publish", `{"account":"main","title":"t"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "missing_field") {
 		t.Fatalf("缺 html 应 400：%d %s", rec.Code, rec.Body)

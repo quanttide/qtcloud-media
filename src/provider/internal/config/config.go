@@ -27,6 +27,11 @@ type Config struct {
 	SecretKey string `json:"secret_key"`
 	LogFormat string `json:"log_format"`
 
+	// FeatureWechat 微信公众号功能开关（`QTCLOUD_MEDIA_FEATURE_WECHAT`）：默认关。
+	// 关着时发布、历史文章、扫码授权全部 503（账号存取不受影响），
+	// 开关与具体动作无关的数字全收在内部：对外只有一个"能不能用公众号"。
+	FeatureWechat bool `json:"feature_wechat"`
+
 	// 第三方平台（服务商）托管：五项齐全才启用，未配则账号走 AppID+AppSecret 手动录入。
 	ComponentAppID     string `json:"component_appid"`
 	ComponentAppSecret string `json:"component_appsecret"`
@@ -103,6 +108,19 @@ func overlayEnv(cfg *Config) {
 	cfg.OSSEndpoint = strings.TrimRight(cfg.OSSEndpoint, "/")
 	cfg.AuthRedirectURI = strings.TrimRight(cfg.AuthRedirectURI, "/")
 	cfg.LogFormat = strings.ToLower(cfg.LogFormat)
+	if v := os.Getenv("QTCLOUD_MEDIA_FEATURE_WECHAT"); v != "" {
+		cfg.FeatureWechat = truthy(v)
+	}
+}
+
+// truthy 收环境变量里的开：1 / true / on / yes（不分大小写）。
+func truthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 // Validate 启动前校验；不合法即失败。

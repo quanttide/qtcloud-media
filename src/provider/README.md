@@ -24,6 +24,8 @@
 | POST | `/component/event` | 第三方平台授权事件接收 URL（ticket 与授权变更推送） |
 | POST | `/component/message` | 公众号消息与事件接收 URL（本服务暂不处理用户消息，直接回 success） |
 
+微信公众号相关路由（`/publish`、`/articles*`、`/oauth/*`）由 feature flag 控制：默认关闭，`QTCLOUD_MEDIA_FEATURE_WECHAT=on` 才启用；关着时返回 503 `feature_disabled`，账号存取与发布记录照常。
+
 错误一律 `{"error":{"code","message"}}`：4xx 请求问题、5xx 服务端或存储问题。字段与状态码逐篇见 `docs/api-references/`。
 
 ## 目录结构
