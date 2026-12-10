@@ -20,6 +20,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         version = version::VERSION,
         store = state.driver(),
+        secrets = state.secrets(),
         addr = %cfg.addr,
         "qtcloud-media-provider 启动"
     );

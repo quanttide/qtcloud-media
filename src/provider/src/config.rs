@@ -24,6 +24,11 @@ pub struct Config {
     /// 对象存储凭证（`QTCLOUD_OSS_ACCESS_KEY_ID` / `QTCLOUD_OSS_ACCESS_KEY_SECRET`）
     pub oss_access_key_id: String,
     pub oss_access_key_secret: String,
+    /// 账号表加密密钥（`QTCLOUD_MEDIA_SECRET_KEY`）：64 位 hex（`openssl rand -hex 32`）。
+    /// 空 = 不加密（兼容旧存储）；非空必须格式合法，否则拒绝启动。
+    /// 注意：钥匙与锁要分居——别把它写进与数据同盘的 CONFIG_PATH 文件，
+    /// 本机放 shell 环境变量、FC 放控制台环境变量（不走 terraform，tfstate 会存明文）。
+    pub secret_key: String,
     /// 日志格式（`QTCLOUD_MEDIA_LOG_FORMAT`）：text（默认）/ json；容器里用 json
     pub log_format: String,
 }
@@ -38,6 +43,7 @@ struct Partial {
     oss_endpoint: Option<String>,
     oss_access_key_id: Option<String>,
     oss_access_key_secret: Option<String>,
+    secret_key: Option<String>,
     log_format: Option<String>,
 }
 
@@ -53,6 +59,7 @@ impl Partial {
             oss_endpoint,
             oss_access_key_id,
             oss_access_key_secret,
+            secret_key,
             log_format
         );
     }
@@ -68,6 +75,7 @@ impl Partial {
             oss_endpoint: var("QTCLOUD_OSS_ENDPOINT"),
             oss_access_key_id: var("QTCLOUD_OSS_ACCESS_KEY_ID"),
             oss_access_key_secret: var("QTCLOUD_OSS_ACCESS_KEY_SECRET"),
+            secret_key: var("QTCLOUD_MEDIA_SECRET_KEY"),
             log_format: var("QTCLOUD_MEDIA_LOG_FORMAT"),
         }
     }
@@ -83,6 +91,7 @@ impl Config {
             oss_endpoint: "https://oss-cn-hangzhou.aliyuncs.com".into(),
             oss_access_key_id: String::new(),
             oss_access_key_secret: String::new(),
+            secret_key: String::new(),
             log_format: "text".into(),
         }
     }
@@ -135,6 +144,7 @@ impl Config {
                 .to_string(),
             oss_access_key_id: merged.oss_access_key_id.unwrap_or_default(),
             oss_access_key_secret: merged.oss_access_key_secret.unwrap_or_default(),
+            secret_key: merged.secret_key.unwrap_or_default(),
             log_format: merged
                 .log_format
                 .unwrap_or(defaults.log_format)
@@ -145,6 +155,13 @@ impl Config {
                 "未知的日志格式：{}（只支持 text / json）",
                 cfg.log_format
             ));
+        }
+
+        // 密钥格式校验：非空就必须是 64 位 hex——配置期失败，不等到加密时才
+        if !cfg.secret_key.is_empty() {
+            crate::crypto::SecretKey::from_hex(&cfg.secret_key).map_err(|e| {
+                format!("QTCLOUD_MEDIA_SECRET_KEY 不合法：{e}（生成：openssl rand -hex 32）")
+            })?;
         }
 
         // 必需项：oss 驱动的凭证缺了让进程启动失败，不给空默认
@@ -228,6 +245,23 @@ mod tests {
         assert_eq!(cfg.addr, "127.0.0.1:7777", "环境段覆盖文件段");
         remove_var("CONFIG_PATH");
         remove_var("QTCLOUD_MEDIA_ADDR");
+    }
+
+    #[test]
+    fn load_rejects_bad_secret_key() {
+        let _g = env_lock().lock().unwrap();
+        set_var("QTCLOUD_MEDIA_SECRET_KEY", "not-a-64-hex");
+        let err = Config::load().unwrap_err();
+        remove_var("QTCLOUD_MEDIA_SECRET_KEY");
+        assert!(err.contains("SECRET_KEY 不合法"), "err = {err}");
+    }
+
+    #[test]
+    fn load_accepts_empty_secret_key() {
+        let _g = env_lock().lock().unwrap();
+        remove_var("QTCLOUD_MEDIA_SECRET_KEY");
+        let cfg = Config::load().unwrap();
+        assert_eq!(cfg.secret_key, "", "空 = 不加密，兼容旧存储");
     }
 
     #[test]

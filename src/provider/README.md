@@ -46,7 +46,7 @@ cargo run                                     # file 驱动，数据落 data/（
 QTCLOUD_MEDIA_STORE_DRIVER=oss cargo run      # 生产同款（需 QTCLOUD_OSS_* 凭证，缺了启动失败）
 ```
 
-配置三段式，变量表与驱动选择见 `docs/user-guide.md`；常用变量：`QTCLOUD_MEDIA_ADDR`（缺省 `127.0.0.1:8787`）、`QTCLOUD_MEDIA_STORE_DRIVER`、`QTCLOUD_MEDIA_STORE_PATH`、`QTCLOUD_MEDIA_LOG_FORMAT`。
+配置三段式，变量表与驱动选择见 `docs/user-guide.md`；常用变量：`QTCLOUD_MEDIA_ADDR`（缺省 `127.0.0.1:8787`）、`QTCLOUD_MEDIA_STORE_DRIVER`、`QTCLOUD_MEDIA_STORE_PATH`、`QTCLOUD_MEDIA_LOG_FORMAT`、`QTCLOUD_MEDIA_SECRET_KEY`（账号表加密，64 位 hex，`openssl rand -hex 32` 生成，空 = 不加密）。
 
 ## 验证
 

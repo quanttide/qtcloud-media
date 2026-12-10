@@ -15,6 +15,7 @@
 //! （家族 provider 为 Go；此处不重写第三份排版实现，单源优先于语言惯例）。
 
 pub mod config;
+pub mod crypto;
 pub mod store;
 pub mod version;
 
@@ -45,11 +46,16 @@ pub struct AppState {
     records: store::Store,
     accounts: store::Store,
     lock: store::StoreLock,
+    /// 账号表加密密钥：Some = 落盘密文，None = 明文（兼容旧存储）
+    secret_key: Option<crypto::SecretKey>,
 }
 
 impl AppState {
     pub fn from_config(cfg: config::Config) -> Result<Self, store::StoreError> {
-        Self::build(paths::state_dir(), paths::data_dir(), cfg)
+        let state = Self::build(paths::state_dir(), paths::data_dir(), cfg)?;
+        // 启动封存：密文没钥匙 / 钥匙不对 → 拒绝启动；有钥匙还有明文 → 就地转密文
+        state.seal_accounts()?;
+        Ok(state)
     }
 
     /// 构造两个数据集的 store。驱动不合法 / oss 凭证缺失在此报错，启动即失败。
@@ -68,18 +74,83 @@ impl AppState {
             path: cfg.store_path.clone(),
             key: String::new(),
         };
+        // 密钥：配置期已校验过格式（config::load），这里只解析成键对象
+        let secret_key = if cfg.secret_key.is_empty() {
+            None
+        } else {
+            Some(crypto::SecretKey::from_hex(&cfg.secret_key).map_err(store::StoreError::Config)?)
+        };
         Ok(Self {
             state,
             records: store::Store::new(base.with_key(RECORDS_KEY), &oss)?,
             accounts: store::Store::new(base.with_key(ACCOUNTS_KEY), &oss)?,
             lock: store::StoreLock::default(),
             data,
+            secret_key,
         })
     }
 
     /// 当前存储驱动（health 展示用）。
     pub fn driver(&self) -> &'static str {
         self.records.driver()
+    }
+
+    /// 账号表是否加密（health 与启动日志展示用）。
+    pub fn secrets(&self) -> &'static str {
+        if self.secret_key.is_some() {
+            "encrypted"
+        } else {
+            "plaintext"
+        }
+    }
+
+    /// 启动封存：store 里已有密文而 key 缺失/不对 → 拒绝启动（带病不跑）；
+    /// key 在且表里还有明文 → 就地转密文（一次写，幂等）。
+    /// 空存储起步时不写——首次读的旧正本迁移会自然走加密写入。
+    fn seal_accounts(&self) -> Result<(), store::StoreError> {
+        let Some(bytes) = self.accounts.load()? else {
+            return Ok(());
+        };
+        let raw: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&bytes)
+            .map_err(|e| store::StoreError::Config(format!("账号表解析失败: {e}")))?;
+        let mut has_plaintext = false;
+        for (name, v) in &raw {
+            match v {
+                serde_json::Value::String(s) if crypto::is_encrypted(s) => {
+                    let key = self.secret_key.as_ref().ok_or_else(|| {
+                        store::StoreError::Config(
+                            "账号表已加密但未配置 QTCLOUD_MEDIA_SECRET_KEY，拒绝启动".into(),
+                        )
+                    })?;
+                    crypto::decrypt(key, s).map_err(|e| {
+                        store::StoreError::Config(format!("账号「{name}」解密失败：{e}"))
+                    })?;
+                }
+                serde_json::Value::String(s) => {
+                    return Err(store::StoreError::Config(format!(
+                        "账号「{name}」值格式不明（非 v1 密文）：{}…",
+                        &s[..s.len().min(8)]
+                    )));
+                }
+                _ => has_plaintext = true,
+            }
+        }
+        if has_plaintext && self.secret_key.is_some() {
+            let mut map = BTreeMap::new();
+            for (name, v) in &raw {
+                if v.is_object() {
+                    let acc: Account = serde_json::from_value(v.clone()).map_err(|e| {
+                        store::StoreError::Config(format!("账号「{name}」解析失败: {e}"))
+                    })?;
+                    map.insert(name.clone(), acc);
+                }
+            }
+            let count = map.len();
+            let sealed = self.encode_accounts(&map)?;
+            self.accounts.save(&sealed)?;
+            tracing::info!(count, "账号表含明文，已就地转密文");
+        }
+        Ok(())
     }
 
     fn legacy_records_path(&self) -> PathBuf {
@@ -121,10 +192,37 @@ impl AppState {
     // ── 账号 ────────────────────────────────────────────────────
 
     /// 读账号表。store 为空时把 XDG 旧账号目录（一账号一文件）迁入。
+    /// 值分流：`enc:v1:` 密文解密（无 key / key 不对在此报错），对象明文直读
+    ///（兼容旧存储；配了 key 后由保存路径或启动封存转密文）。
     fn accounts_read(&self) -> Result<BTreeMap<String, Account>, ApiError> {
         match self.accounts.load()? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| ApiError::internal(format!("账号表解析失败: {e}"))),
+            Some(bytes) => {
+                let raw: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&bytes)
+                    .map_err(|e| ApiError::internal(format!("账号表解析失败: {e}")))?;
+                let mut out = BTreeMap::new();
+                for (name, v) in raw {
+                    let account = match v {
+                        serde_json::Value::String(s) if crypto::is_encrypted(&s) => {
+                            let key = self.secret_key.as_ref().ok_or_else(|| {
+                                ApiError::internal(
+                                    "账号表已加密但未配置 QTCLOUD_MEDIA_SECRET_KEY，无法解密",
+                                )
+                            })?;
+                            let plain = crypto::decrypt(key, &s).map_err(|e| {
+                                ApiError::internal(format!("账号「{name}」解密失败: {e}"))
+                            })?;
+                            serde_json::from_slice(&plain).map_err(|e| {
+                                ApiError::internal(format!("账号「{name}」明文解析失败: {e}"))
+                            })?
+                        }
+                        v => serde_json::from_value(v).map_err(|e| {
+                            ApiError::internal(format!("账号「{name}」解析失败: {e}"))
+                        })?,
+                    };
+                    out.insert(name, account);
+                }
+                Ok(out)
+            }
             None => {
                 let migrated = self.accounts_import_legacy()?;
                 if !migrated.is_empty() {
@@ -136,10 +234,37 @@ impl AppState {
     }
 
     fn accounts_save(&self, map: &BTreeMap<String, Account>) -> Result<(), ApiError> {
-        let bytes = serde_json::to_vec_pretty(map)
-            .map_err(|e| ApiError::internal(format!("账号表序列化失败: {e}")))?;
+        let bytes = self.encode_accounts(map)?;
         self.accounts.save(&bytes)?;
         Ok(())
+    }
+
+    /// 序列化账号表：配了 key 一律密文；没 key 明文落盘并警告（诚实降级，
+    /// 不静默——没钥匙时把数据锁起来只会把自己锁外面）。
+    fn encode_accounts(
+        &self,
+        map: &BTreeMap<String, Account>,
+    ) -> Result<Vec<u8>, store::StoreError> {
+        let mut out = BTreeMap::new();
+        for (name, acc) in map {
+            let value = match &self.secret_key {
+                Some(key) => {
+                    let plain = serde_json::to_vec(acc).map_err(|e| {
+                        store::StoreError::Config(format!("账号「{name}」序列化失败: {e}"))
+                    })?;
+                    serde_json::Value::String(crypto::encrypt(key, &plain))
+                }
+                None => serde_json::to_value(acc).map_err(|e| {
+                    store::StoreError::Config(format!("账号「{name}」序列化失败: {e}"))
+                })?,
+            };
+            out.insert(name.clone(), value);
+        }
+        if self.secret_key.is_none() && !map.is_empty() {
+            tracing::warn!("未配置 QTCLOUD_MEDIA_SECRET_KEY，账号以明文写入 store");
+        }
+        serde_json::to_vec_pretty(&out)
+            .map_err(|e| store::StoreError::Config(format!("账号表序列化失败: {e}")))
     }
 
     fn accounts_import_legacy(&self) -> Result<BTreeMap<String, Account>, ApiError> {
@@ -760,6 +885,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
         "service": "qtcloud-media-provider",
         "version": version::VERSION,
         "store": state.driver(),
+        "accounts_encrypted": state.secrets() == "encrypted",
         "xdg": {
             "state": paths::state_dir().display().to_string(),
             "data": paths::data_dir().display().to_string(),
@@ -994,6 +1120,124 @@ mod tests {
         let map = state.accounts_read().unwrap();
         assert_eq!(map.get("main").unwrap().app_id, "wx1");
         assert!(state.accounts.load().unwrap().is_some(), "迁移后落 store");
+    }
+
+    // ── 账号信封加密 ──────────────────────────────────────────
+
+    fn setup_with_key(key_hex: &str) -> (TempDir, AppState) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = config::Config::defaults();
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        cfg.secret_key = key_hex.to_string();
+        let state =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
+        (tmp, state)
+    }
+
+    fn sample_account() -> BTreeMap<String, Account> {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "main".to_string(),
+            Account {
+                app_id: "wx64afc7b20ab719ec".into(),
+                app_secret: "top-secret-value".into(),
+            },
+        );
+        map
+    }
+
+    #[test]
+    fn accounts_saved_encrypted_and_read_back() {
+        let (tmp, state) = setup_with_key(&"ab".repeat(32));
+        state.accounts_save(&sample_account()).unwrap();
+
+        let raw = std::fs::read_to_string(tmp.path().join("store/accounts.json")).unwrap();
+        assert!(raw.contains("enc:v1:"), "落盘必须是密文：{raw}");
+        assert!(!raw.contains("top-secret-value"), "明文不能落盘");
+        assert!(!raw.contains("wx64afc7b20ab719ec"), "账号值整体加密");
+
+        let back = state.accounts_read().unwrap();
+        assert_eq!(back.get("main").unwrap().app_secret, "top-secret-value");
+        assert_eq!(state.secrets(), "encrypted");
+    }
+
+    #[test]
+    fn ciphertext_without_key_refuses_to_start() {
+        let (tmp, _with_key) = setup_with_key(&"ab".repeat(32));
+        _with_key.accounts_save(&sample_account()).unwrap();
+
+        // 同一个 store，换无 key 的进程打开 → 拒绝启动
+        let mut cfg = config::Config::defaults();
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        let no_key =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
+        let err = no_key.seal_accounts().unwrap_err();
+        assert!(
+            format!("{err}").contains("QTCLOUD_MEDIA_SECRET_KEY"),
+            "错误要指明缺钥匙：{err}"
+        );
+        assert_eq!(no_key.secrets(), "plaintext");
+    }
+
+    #[test]
+    fn wrong_key_refuses_to_start() {
+        let (tmp, _a) = setup_with_key(&"ab".repeat(32));
+        _a.accounts_save(&sample_account()).unwrap();
+
+        let mut cfg = config::Config::defaults();
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        cfg.secret_key = "cd".repeat(32);
+        let wrong =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
+        let err = wrong.seal_accounts().unwrap_err();
+        assert!(
+            format!("{err}").contains("解密失败"),
+            "key 不对要报解密失败：{err}"
+        );
+    }
+
+    #[test]
+    fn plaintext_gets_sealed_when_key_appears() {
+        // 阶段一：没 key，明文写入（现状兼容）
+        let (tmp, plain_state) = setup();
+        plain_state.accounts_save(&sample_account()).unwrap();
+        let raw = std::fs::read_to_string(tmp.path().join("store/accounts.json")).unwrap();
+        assert!(raw.contains("top-secret-value"), "没钥匙时保持明文");
+
+        // 阶段二：配了 key 重启 → 启动封存就地转密文，读回一致
+        let mut cfg = config::Config::defaults();
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        cfg.secret_key = "ab".repeat(32);
+        let sealed =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
+        sealed.seal_accounts().unwrap();
+        let raw = std::fs::read_to_string(tmp.path().join("store/accounts.json")).unwrap();
+        assert!(raw.contains("enc:v1:"), "配钥匙后应转密文");
+        assert!(!raw.contains("top-secret-value"));
+        let back = sealed.accounts_read().unwrap();
+        assert_eq!(back.get("main").unwrap().app_secret, "top-secret-value");
+    }
+
+    #[tokio::test]
+    async fn legacy_migration_encrypts_when_key_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy_dir = tmp.path().join("state/provider/accounts");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("main.json"),
+            r#"{"app_id":"wx1","app_secret":"s"}"#,
+        )
+        .unwrap();
+        let mut cfg = config::Config::defaults();
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        cfg.secret_key = "ab".repeat(32);
+        let state =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
+        let map = state.accounts_read().unwrap();
+        assert_eq!(map.get("main").unwrap().app_secret, "s");
+        let raw = std::fs::read_to_string(tmp.path().join("store/accounts.json")).unwrap();
+        assert!(raw.contains("enc:v1:"), "迁移进 store 就该是密文");
+        assert!(!raw.contains("\"app_secret\""), "值不能是明文对象");
     }
 
     #[test]

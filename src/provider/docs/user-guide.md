@@ -23,9 +23,16 @@ cargo test                   # 22 个测试：store 双驱动、配置三段式�
 | `QTCLOUD_OSS_ACCESS_KEY_ID` | — | 对象存储凭证，`oss` 驱动下缺了启动即失败 |
 | `QTCLOUD_OSS_ACCESS_KEY_SECRET` | — | 同上 |
 | `QTCLOUD_MEDIA_LOG_FORMAT` | `text` | 日志格式：`text` / `json`（容器里用 `json`） |
+| `QTCLOUD_MEDIA_SECRET_KEY` | —（不加密） | 账号表加密密钥：64 位 hex（`openssl rand -hex 32`）。配置则账号落盘为 `enc:v1:` 密文；密文在而 key 缺失/不对则拒绝启动 |
 | `CONFIG_PATH` | — | JSON 配置文件，字段名与上表一致（小写下划线） |
 
 级别走 `RUST_LOG`，缺省 `info`。
+
+### 账号表加密
+
+账号（AppSecret）默认明文落 store（`file` 600 权限 / `oss` 私有桶 + 桶级 SSE）。配 `QTCLOUD_MEDIA_SECRET_KEY` 后升级为信封加密：写入 AES-256-GCM 密文，读时解密，启动时把残留明文就地转密文（幂等）；`/health` 的 `accounts_encrypted` 与启动日志的 `secrets` 字段可核验状态。
+
+钥匙与锁必须分居：key 不写进与数据同盘的 `CONFIG_PATH` 文件、不进 git、**不走 terraform**（tfstate 会存明文）——本机放 shell 启动环境，FC 放控制台环境变量。边界要诚实：它防盘/备份/桶对象单独失守，防不了运行时服务被攻破（调微信接口时明文必须在内存里）；泄露后的补救永远是公众号后台轮换 AppSecret。
 
 ## 驱动怎么选
 
