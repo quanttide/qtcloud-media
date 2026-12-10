@@ -69,3 +69,32 @@ jobs:
       - name: publish to crates.io
         working-directory: src/cli
         run: cargo publish --allow-dirty --token ${{ secrets.CRATES_API_TOKEN }}
+
+  # 与 release-studio / release-provider 对齐：tag 触发即建 GH Release 并挂三平台二进制
+  release:
+    needs: [check, build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: qtcloud-media-*
+          path: dist
+      - name: rename binaries with version and target
+        run: |
+          V="${{ needs.check.outputs.version }}"
+          V="${V#v}"
+          for d in dist/*/; do
+            target=$(basename "$d")
+            for f in "$d"*; do
+              ext=""; case "$f" in *.exe) ext=".exe";; esac
+              mv "$f" "dist/qtcloud-media-cli-${V}-${target}${ext}"
+            done
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          files: dist/qtcloud-media-cli-*
