@@ -21,3 +21,41 @@ variable "oss_bucket_name" {
   type        = string
   default     = "qtcloud-media-studio"
 }
+
+variable "provider_bucket_name" {
+  description = "provider 数据桶名（命名表：{应用}-provider，私有）"
+  type        = string
+  default     = "qtcloud-media-provider"
+}
+
+variable "image" {
+  description = "provider FC 容器镜像（ACR 地址）。由 CI 注入"
+  type        = string
+  default     = ""
+}
+
+variable "oss_access_key_id" {
+  description = "provider 数据桶凭证（注入函数环境变量 QTCLOUD_OSS_ACCESS_KEY_ID；明文落 tfstate，后续换 FC 角色注入）"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "oss_access_key_secret" {
+  description = "provider 数据桶凭证（注入函数环境变量 QTCLOUD_OSS_ACCESS_KEY_SECRET；明文落 tfstate，后续换 FC 角色注入）"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "fc_memory" {
+  description = "provider 函数内存（MB）"
+  type        = number
+  default     = 512
+}
+
+variable "fc_timeout" {
+  description = "provider 函数超时（秒）"
+  type        = number
+  default     = 60
+}

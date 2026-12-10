@@ -2,16 +2,27 @@
 //!
 //! 定位（商业化架构，2026-10-31 拍板）：CLI 与 studio 永远免费、本地资产
 //! 永远在 XDG；provider 是可收费的薄云服务——多账号托管、批量发布、
-//! 发布记录审计。本地正本（草稿、主题）就在 XDG，provider 与 CLI 共用
-//! 同一份 drafts/meta 与 themes 目录，服务挂了用户资产不受影响。
+//! 发布记录审计。
+//!
+//! 持久化分两界：
+//!   - **provider 私有持久化**（账号、发布记录）只经 [`store`]：`file` 给
+//!     本地开发（各 scope 的 `data/`，已 gitignore），`oss` 给生产（桶
+//!     `qtcloud-media-provider`，凭证缺了启动即失败，不静默降级）
+//!   - **与 CLI 共用的本地正本**（草稿接力 meta、主题）留 XDG 目录——
+//!     CLI 直接读写同一份，挪走就断了接力
 //!
 //! 本 crate 直接依赖 qtcloud-media-cli 复用其排版引擎与微信客户端
 //! （家族 provider 为 Go；此处不重写第三份排版实现，单源优先于语言惯例）。
 
+pub mod config;
+pub mod store;
+pub mod version;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Context;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -20,33 +31,163 @@ use axum::{Json, Router};
 use qtcloud_media_cli::{drafts, paths};
 use serde::{Deserialize, Serialize};
 
+/// 发布记录的对象键（file：`<path>/records.jsonl`；oss：桶内同名对象）。
+const RECORDS_KEY: &str = "records.jsonl";
+/// 账号表的对象键（单对象整份覆盖，file 下 600 权限）。
+const ACCOUNTS_KEY: &str = "accounts.json";
+
 #[derive(Clone)]
 pub struct AppState {
-    /// XDG state 根：`~/.local/state/qtcloud-media`
+    /// XDG state 根：`~/.local/state/qtcloud-media`（旧正本迁移来源）
     pub state: PathBuf,
     /// XDG data 根：`~/.local/share/qtcloud-media`（themes 与 CLI 共用）
     pub data: PathBuf,
+    records: store::Store,
+    accounts: store::Store,
+    lock: store::StoreLock,
 }
 
 impl AppState {
-    pub fn from_xdg() -> Self {
-        Self {
-            state: paths::state_dir(),
-            data: paths::data_dir(),
-        }
+    pub fn from_config(cfg: config::Config) -> Result<Self, store::StoreError> {
+        Self::build(paths::state_dir(), paths::data_dir(), cfg)
     }
 
-    fn accounts_dir(&self) -> PathBuf {
-        self.state.join("provider/accounts")
+    /// 构造两个数据集的 store。驱动不合法 / oss 凭证缺失在此报错，启动即失败。
+    pub fn build(
+        state: PathBuf,
+        data: PathBuf,
+        cfg: config::Config,
+    ) -> Result<Self, store::StoreError> {
+        let oss = store::OssCreds {
+            endpoint: cfg.oss_endpoint.clone(),
+            access_key_id: cfg.oss_access_key_id.clone(),
+            access_key_secret: cfg.oss_access_key_secret.clone(),
+        };
+        let base = store::StoreConfig {
+            driver: cfg.store_driver.clone(),
+            path: cfg.store_path.clone(),
+            key: String::new(),
+        };
+        Ok(Self {
+            state,
+            records: store::Store::new(base.with_key(RECORDS_KEY), &oss)?,
+            accounts: store::Store::new(base.with_key(ACCOUNTS_KEY), &oss)?,
+            lock: store::StoreLock::default(),
+            data,
+        })
     }
 
-    fn records_path(&self) -> PathBuf {
+    /// 当前存储驱动（health 展示用）。
+    pub fn driver(&self) -> &'static str {
+        self.records.driver()
+    }
+
+    fn legacy_records_path(&self) -> PathBuf {
         self.state.join("provider/records.jsonl")
     }
 
-    fn themes_dir(&self) -> PathBuf {
-        self.data.join("themes")
+    fn legacy_accounts_dir(&self) -> PathBuf {
+        self.state.join("provider/accounts")
     }
+
+    // ── 发布记录 ────────────────────────────────────────────────
+
+    /// 读全部记录。store 为空时把 XDG 旧正本一次性迁入（迁移只认 store 一次）。
+    fn records_read(&self) -> Result<Vec<serde_json::Value>, ApiError> {
+        match self.records.load()? {
+            Some(bytes) => Ok(parse_record_lines(&bytes)),
+            None => {
+                let legacy =
+                    std::fs::read_to_string(self.legacy_records_path()).unwrap_or_default();
+                let rows = parse_record_lines(legacy.as_bytes());
+                if !rows.is_empty() {
+                    self.records_save(&rows)?;
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    fn records_save(&self, rows: &[serde_json::Value]) -> Result<(), ApiError> {
+        let mut out = String::new();
+        for row in rows {
+            out.push_str(&row.to_string());
+            out.push('\n');
+        }
+        self.records.save(out.as_bytes())?;
+        Ok(())
+    }
+
+    // ── 账号 ────────────────────────────────────────────────────
+
+    /// 读账号表。store 为空时把 XDG 旧账号目录（一账号一文件）迁入。
+    fn accounts_read(&self) -> Result<BTreeMap<String, Account>, ApiError> {
+        match self.accounts.load()? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| ApiError::internal(format!("账号表解析失败: {e}"))),
+            None => {
+                let migrated = self.accounts_import_legacy()?;
+                if !migrated.is_empty() {
+                    self.accounts_save(&migrated)?;
+                }
+                Ok(migrated)
+            }
+        }
+    }
+
+    fn accounts_save(&self, map: &BTreeMap<String, Account>) -> Result<(), ApiError> {
+        let bytes = serde_json::to_vec_pretty(map)
+            .map_err(|e| ApiError::internal(format!("账号表序列化失败: {e}")))?;
+        self.accounts.save(&bytes)?;
+        Ok(())
+    }
+
+    fn accounts_import_legacy(&self) -> Result<BTreeMap<String, Account>, ApiError> {
+        let dir = self.legacy_accounts_dir();
+        let mut map = BTreeMap::new();
+        if !dir.is_dir() {
+            return Ok(map);
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(name) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name != "json" {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&path)?;
+            let account: Account = serde_json::from_str(&raw)
+                .map_err(|e| ApiError::internal(format!("旧账号 {stem} 解析失败: {e}")))?;
+            map.insert(stem.to_string(), account);
+        }
+        Ok(map)
+    }
+
+    /// 取一个账号；不存在报 404，不伪装成别的错。
+    fn load_account(&self, name: &str) -> Result<Account, ApiError> {
+        check_name(name)?;
+        let _guard = self.lock.lock()?;
+        let map = self.accounts_read()?;
+        map.get(name).cloned().ok_or_else(|| {
+            ApiError::not_found(
+                "account_not_found",
+                format!("账号「{name}」不存在，先 PUT /accounts/{name}"),
+            )
+        })
+    }
+}
+
+fn parse_record_lines(bytes: &[u8]) -> Vec<serde_json::Value> {
+    std::str::from_utf8(bytes)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 pub fn router(state: AppState) -> Router {
@@ -64,55 +205,99 @@ pub fn router(state: AppState) -> Router {
         .with_state(Arc::new(state))
 }
 
-/// anyhow 错误 → HTTP 400/500 的适配层。
-pub struct ApiError(anyhow::Error);
+// ── 错误：统一 {"error":{"code","message"}}，4xx/5xx 分开 ──────────
 
-impl From<anyhow::Error> for ApiError {
-    fn from(e: anyhow::Error) -> Self {
-        Self(e)
-    }
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
 }
 
-impl From<std::io::Error> for ApiError {
-    fn from(e: std::io::Error) -> Self {
-        Self(e.into())
+impl ApiError {
+    pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: message.into(),
+        }
     }
 }
 
 impl From<serde_json::Error> for ApiError {
     fn from(e: serde_json::Error) -> Self {
-        Self(e.into())
+        Self::bad_request("invalid_json", e.to_string())
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Self::not_found("not_found", e.to_string())
+        } else {
+            Self::internal(e.to_string())
+        }
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::internal(e.to_string())
+    }
+}
+
+/// 存储失败一律报错（读不到 ≠ 0 条），不吞。
+impl From<store::StoreError> for ApiError {
+    fn from(e: store::StoreError) -> Self {
+        Self::internal(e.to_string())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (StatusCode::BAD_REQUEST, format!("{}", self.0)).into_response()
+        let body = Json(serde_json::json!({
+            "error": { "code": self.code, "message": self.message }
+        }));
+        (self.status, body).into_response()
     }
 }
 
-// ── 账号 ────────────────────────────────────────────────────────────
+// ── 账号 ────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
     pub app_id: String,
     pub app_secret: String,
 }
 
-fn account_path(state: &AppState, name: &str) -> Result<PathBuf> {
-    check_name(name)?;
-    Ok(state.accounts_dir().join(format!("{name}.json")))
-}
-
 /// 名称只允许中英数字与连字符，防路径穿越。
-fn check_name(name: &str) -> Result<()> {
+fn check_name(name: &str) -> Result<(), ApiError> {
     if name.is_empty()
         || name.len() > 64
         || !name
             .chars()
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
     {
-        bail!("非法名称「{name}」：只允许中英文字母、数字、连字符、下划线，最长 64");
+        return Err(ApiError::bad_request(
+            "invalid_name",
+            format!("非法名称「{name}」：只允许中英文字母、数字、连字符、下划线，最长 64"),
+        ));
     }
     Ok(())
 }
@@ -122,46 +307,36 @@ async fn put_account(
     Path(name): Path<String>,
     Json(account): Json<Account>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let path = account_path(&state, &name)?;
-    std::fs::create_dir_all(state.accounts_dir())
-        .with_context(|| format!("创建账号目录失败：{}", state.accounts_dir().display()))?;
-    std::fs::write(&path, serde_json::to_string_pretty(&account)?)
-        .with_context(|| format!("写入账号失败：{}", path.display()))?;
-    set_owner_only(&path)?;
+    check_name(&name)?;
+    let st = (*state).clone();
+    let task_name = name.clone();
+    let driver = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
+        let _guard = st.lock.lock()?;
+        let mut map = st.accounts_read()?;
+        map.insert(task_name, account);
+        st.accounts_save(&map)?;
+        Ok(st.accounts.driver().to_string())
+    })
+    .await
+    .context("保存账号任务失败")??;
     Ok((
         StatusCode::CREATED,
-        format!("账号「{name}」已保存（本地 {}）", path.display()),
+        format!("账号「{name}」已保存（store 驱动：{driver}）"),
     ))
 }
 
 async fn list_accounts(State(state): State<Arc<AppState>>) -> Result<Json<Vec<String>>, ApiError> {
-    let dir = state.accounts_dir();
-    if !dir.is_dir() {
-        return Ok(Json(vec![]));
-    }
-    let mut names: Vec<String> = std::fs::read_dir(&dir)?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-        .filter(|f| f.ends_with(".json"))
-        .map(|f| f.trim_end_matches(".json").to_string())
-        .collect();
-    names.sort();
+    let st = (*state).clone();
+    let names = tokio::task::spawn_blocking(move || -> Result<Vec<String>, ApiError> {
+        let _guard = st.lock.lock()?;
+        Ok(st.accounts_read()?.keys().cloned().collect())
+    })
+    .await
+    .context("读取账号列表失败")??;
     Ok(Json(names))
 }
 
-#[cfg(unix)]
-fn set_owner_only(path: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_owner_only(_path: &std::path::Path) -> Result<()> {
-    Ok(())
-}
-
-// ── 主题（与 CLI 共用 XDG data 目录）────────────────────────────────
+// ── 主题（与 CLI 共用 XDG data 目录）────────────────────────────
 
 async fn list_themes(State(state): State<Arc<AppState>>) -> Result<Json<Vec<String>>, ApiError> {
     let dir = state.themes_dir();
@@ -184,9 +359,14 @@ async fn get_theme(
 ) -> Result<Response, ApiError> {
     check_name(&name)?;
     let path = state.themes_dir().join(format!("{name}.toml"));
-    let raw = std::fs::read_to_string(&path)
-        .with_context(|| format!("主题不存在：{}", path.display()))?;
-    Ok(raw.into_response())
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => Ok(raw.into_response()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ApiError::not_found(
+            "theme_not_found",
+            format!("主题不存在：{}", path.display()),
+        )),
+        Err(e) => Err(e.into()),
+    }
 }
 
 async fn put_theme(
@@ -196,19 +376,19 @@ async fn put_theme(
 ) -> Result<impl IntoResponse, ApiError> {
     check_name(&name)?;
     // 与 CLI 同一字段集的扁平 TOML；先按 CLI 的解析器校验再落盘
-    toml::from_str::<toml::Table>(&body).context("主题不是合法 TOML")?;
+    toml::from_str::<toml::Table>(&body)
+        .map_err(|e| ApiError::bad_request("invalid_theme", format!("主题不是合法 TOML: {e}")))?;
     let dir = state.themes_dir();
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("创建主题目录失败：{}", dir.display()))?;
+    std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.toml"));
-    std::fs::write(&path, &body).with_context(|| format!("写入失败：{}", path.display()))?;
+    std::fs::write(&path, &body)?;
     Ok(format!(
         "主题「{name}」已保存（与 CLI 共用 {}）",
         path.display()
     ))
 }
 
-// ── render ─────────────────────────────────────────────────────────
+// ── render ─────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 pub struct RenderReq {
@@ -218,19 +398,23 @@ pub struct RenderReq {
 }
 
 async fn render_md(Json(req): Json<RenderReq>) -> Result<Json<serde_json::Value>, ApiError> {
-    let html = tokio::task::spawn_blocking(move || -> Result<String> {
+    let html = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
         let theme_file = match &req.theme {
-            Some(spec) => Some(paths::resolve_theme(spec).with_context(|| {
-                format!(
-                    "找不到主题「{spec}」（查 {} 与 {} 下的 themes/）",
-                    paths::data_dir().display(),
-                    paths::config_dir().display()
+            Some(spec) => Some(paths::resolve_theme(spec).ok_or_else(|| {
+                ApiError::bad_request(
+                    "theme_not_found",
+                    format!(
+                        "找不到主题「{spec}」（查 {} 与 {} 下的 themes/）",
+                        paths::data_dir().display(),
+                        paths::config_dir().display()
+                    ),
                 )
             })?),
             None => None,
         };
         let theme = match &theme_file {
-            Some(p) => qtcloud_media_cli::theme::Theme::load(p)?,
+            Some(p) => qtcloud_media_cli::theme::Theme::load(p)
+                .map_err(|e| ApiError::bad_request("invalid_theme", format!("{e}")))?,
             None => qtcloud_media_cli::theme::Theme::default(),
         };
         Ok(qtcloud_media_cli::render::render(&req.markdown, &theme))
@@ -240,7 +424,7 @@ async fn render_md(Json(req): Json<RenderReq>) -> Result<Json<serde_json::Value>
     Ok(Json(serde_json::json!({ "html": html })))
 }
 
-// ── publish ────────────────────────────────────────────────────────
+// ── publish ────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 pub struct PublishReq {
@@ -279,28 +463,17 @@ async fn publish(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PublishReq>,
 ) -> Result<Json<PublishResult>, ApiError> {
-    let account = load_account(&state, &req.account)?;
-    let state_inner = (*state).clone();
-    let result = tokio::task::spawn_blocking(move || publish_blocking(state_inner, account, req))
+    let st = (*state).clone();
+    let result = tokio::task::spawn_blocking(move || publish_blocking(st, req))
         .await
         .context("publish 任务失败")??;
     Ok(Json(result))
 }
 
-fn load_account(state: &AppState, name: &str) -> Result<Account> {
-    let path = account_path(state, name)?;
-    let raw = std::fs::read_to_string(&path).with_context(|| {
-        format!(
-            "账号「{name}」不存在（{}），先 PUT /accounts/{name}",
-            path.display()
-        )
-    })?;
-    Ok(serde_json::from_str(&raw)?)
-}
-
-fn publish_blocking(state: AppState, account: Account, req: PublishReq) -> Result<PublishResult> {
+fn publish_blocking(state: AppState, req: PublishReq) -> Result<PublishResult, ApiError> {
     use qtcloud_media_cli::wechat::{Article, Wechat};
 
+    let account = state.load_account(&req.account)?;
     let wechat = Wechat::authorize(&account.app_id, &account.app_secret)?;
 
     // 封面：media_id 直用；base64/URL 现场上传
@@ -311,7 +484,12 @@ fn publish_blocking(state: AppState, account: Account, req: PublishReq) -> Resul
             &base64::engine::general_purpose::STANDARD,
             b64.trim_end_matches('\n'),
         )
-        .context("thumb_data_b64 解码失败")?;
+        .map_err(|e| {
+            ApiError::bad_request(
+                "invalid_thumb_base64",
+                format!("thumb_data_b64 解码失败: {e}"),
+            )
+        })?;
         let (ext, mime) = sniff_image(&bytes);
         wechat.upload_thumb_bytes(&bytes, &format!("cover.{ext}"), mime)?
     } else if let Some(url) = req.thumb_url.filter(|s| !s.is_empty()) {
@@ -339,7 +517,10 @@ fn publish_blocking(state: AppState, account: Account, req: PublishReq) -> Resul
     } else if let Some(name) = &req.draft {
         drafts::load_meta(name).thumb
     } else {
-        bail!("缺少封面：thumb_media_id / thumb_data_b64 / thumb_url 三选一")
+        return Err(ApiError::bad_request(
+            "missing_cover",
+            "缺少封面：thumb_media_id / thumb_data_b64 / thumb_url 三选一",
+        ));
     };
 
     // 草稿接力时先读旧 meta（可能带 media_id）
@@ -350,13 +531,21 @@ fn publish_blocking(state: AppState, account: Account, req: PublishReq) -> Resul
         .unwrap_or_default();
 
     let theme_file = match &req.theme {
-        Some(spec) => {
-            Some(paths::resolve_theme(spec).with_context(|| format!("找不到主题「{spec}\""))?)
-        }
+        Some(spec) => Some(paths::resolve_theme(spec).ok_or_else(|| {
+            ApiError::bad_request(
+                "theme_not_found",
+                format!(
+                    "找不到主题「{spec}」（查 {} 与 {} 下的 themes/）",
+                    paths::data_dir().display(),
+                    paths::config_dir().display()
+                ),
+            )
+        })?),
         None => None,
     };
     let theme = match &theme_file {
-        Some(p) => qtcloud_media_cli::theme::Theme::load(p)?,
+        Some(p) => qtcloud_media_cli::theme::Theme::load(p)
+            .map_err(|e| ApiError::bad_request("invalid_theme", format!("{e}")))?,
         None => qtcloud_media_cli::theme::Theme::default(),
     };
     let html = qtcloud_media_cli::render::render(&req.markdown, &theme);
@@ -398,10 +587,10 @@ fn publish_blocking(state: AppState, account: Account, req: PublishReq) -> Resul
     })
 }
 
-fn reqwest_get_bytes(url: &str) -> Result<Vec<u8>> {
+fn reqwest_get_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     let resp = reqwest::blocking::get(url).with_context(|| format!("下载封面失败：{url}"))?;
     if !resp.status().is_success() {
-        bail!("下载封面失败：{url} → {}", resp.status());
+        anyhow::bail!("下载封面失败：{url} → {}", resp.status());
     }
     Ok(resp.bytes()?.to_vec())
 }
@@ -423,11 +612,8 @@ fn append_record(
     title: &str,
     media_id: &str,
     action: &str,
-) -> Result<()> {
-    let path = state.records_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+) -> Result<(), ApiError> {
+    let _guard = state.lock.lock()?;
     let record = serde_json::json!({
         "ts": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -438,25 +624,22 @@ fn append_record(
         "media_id": media_id,
         "action": action,
     });
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    writeln!(f, "{}", serde_json::to_string(&record)?)?;
-    Ok(())
+    let mut rows = state.records_read()?;
+    rows.push(record);
+    state.records_save(&rows)
 }
 
 async fn list_records(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let raw = std::fs::read_to_string(state.records_path()).unwrap_or_default();
-    let records = raw
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    Ok(Json(records))
+    let st = (*state).clone();
+    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, ApiError> {
+        let _guard = st.lock.lock()?;
+        st.records_read()
+    })
+    .await
+    .context("读取发布记录失败")??;
+    Ok(Json(rows))
 }
 
 // ── 历史文章（微信 freepublish 发布能力）──────────────────────────
@@ -496,7 +679,7 @@ fn fetch_history(
     source: Option<&str>,
     offset: u32,
     count: u32,
-) -> Result<(Vec<qtcloud_media_cli::wechat::PubArticle>, u64)> {
+) -> anyhow::Result<(Vec<qtcloud_media_cli::wechat::PubArticle>, u64)> {
     use qtcloud_media_cli::wechat::Wechat;
 
     let wechat = Wechat::authorize(&account.app_id, &account.app_secret)?;
@@ -519,11 +702,15 @@ async fn list_articles(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ArticlesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let account = load_account(&state, &q.account)?;
-    let source = q.source.clone();
-    let (items, total) = tokio::task::spawn_blocking(move || {
-        fetch_history(&account, source.as_deref(), q.offset, q.count)
-    })
+    let st = (*state).clone();
+    let (items, total) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<qtcloud_media_cli::wechat::PubArticle>, u64), ApiError> {
+            let account = st.load_account(&q.account)?;
+            let source = q.source.clone();
+            fetch_history(&account, source.as_deref(), q.offset, q.count)
+                .map_err(|e| ApiError::internal(format!("拉取历史文章失败: {e}")))
+        },
+    )
     .await
     .context("history 任务失败")??;
     let items: Vec<ArticleSummary> = items
@@ -544,8 +731,9 @@ async fn get_article(
     Path(id): Path<String>,
     Query(q): Query<ArticleQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let account = load_account(&state, &q.account)?;
+    let st = (*state).clone();
     let article = tokio::task::spawn_blocking(move || {
+        let account = st.load_account(&q.account)?;
         use qtcloud_media_cli::wechat::Wechat;
 
         let wechat = Wechat::authorize(&account.app_id, &account.app_secret)?;
@@ -553,16 +741,25 @@ async fn get_article(
             "publish" => wechat.freepublish_get(&id),
             _ => wechat.draft_get(&id),
         }
+        .map_err(|e| ApiError::internal(format!("拉取文章失败: {e}")))
     })
     .await
     .context("history 任务失败")??;
     Ok(Json(serde_json::to_value(article)?))
 }
 
-async fn health() -> Json<serde_json::Value> {
+impl AppState {
+    fn themes_dir(&self) -> PathBuf {
+        self.data.join("themes")
+    }
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
         "service": "qtcloud-media-provider",
+        "version": version::VERSION,
+        "store": state.driver(),
         "xdg": {
             "state": paths::state_dir().display().to_string(),
             "data": paths::data_dir().display().to_string(),
@@ -580,10 +777,11 @@ mod tests {
 
     fn setup() -> (TempDir, AppState) {
         let tmp = tempfile::tempdir().unwrap();
-        let state = AppState {
-            state: tmp.path().join("state"),
-            data: tmp.path().join("data"),
-        };
+        let mut cfg = config::Config::defaults();
+        // 测试的 store 落临时目录，绝不碰 CWD 下的 data/ 与真实 XDG
+        cfg.store_path = tmp.path().join("store").display().to_string();
+        let state =
+            AppState::build(tmp.path().join("state"), tmp.path().join("data"), cfg).unwrap();
         (tmp, state)
     }
 
@@ -597,8 +795,13 @@ mod tests {
         app.clone().oneshot(req).await.unwrap()
     }
 
+    async fn body_json(resp: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     #[tokio::test]
-    async fn health_reports_xdg() {
+    async fn health_reports_version_and_store() {
         let (_tmp, state) = setup();
         let resp = router(state)
             .oneshot(
@@ -610,6 +813,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        let v = body_json(resp).await;
+        assert_eq!(v["version"], version::VERSION);
+        assert_eq!(v["store"], "file");
     }
 
     #[tokio::test]
@@ -641,7 +847,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_rejects_path_traversal() {
+    async fn account_rejects_path_traversal_with_error_shape() {
         let (_tmp, state) = setup();
         let app = router(state);
         let resp = send_json(
@@ -652,6 +858,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        // 统一错误形状：{"error":{"code","message"}}
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], "invalid_name");
+        assert!(v["error"]["message"].is_string());
     }
 
     #[tokio::test]
@@ -678,6 +888,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn theme_missing_is_404() {
+        let (_tmp, state) = setup();
+        let app = router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/themes/nope")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], "theme_not_found");
+    }
+
+    #[tokio::test]
     async fn render_endpoint_produces_html() {
         let (_tmp, state) = setup();
         let app = router(state);
@@ -689,8 +917,7 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let v = body_json(resp).await;
         let html = v["html"].as_str().unwrap();
         assert!(html.contains("正文段落"));
         assert!(!html.contains("<h1"), "首段 H1 不应进正文（公众号规则）");
@@ -709,7 +936,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let v = body_json(resp).await;
+        assert_eq!(v["error"]["code"], "account_not_found");
     }
 
     #[tokio::test]
@@ -727,10 +956,44 @@ mod tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
-        let v: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+        let v: Vec<serde_json::Value> = serde_json::from_value(body_json(resp).await).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[1]["action"], "已更新");
+    }
+
+    #[tokio::test]
+    async fn legacy_records_migrate_into_store() {
+        let (tmp, state) = setup();
+        // 旧正本在 XDG state 的 provider/ 下
+        let legacy_dir = tmp.path().join("state/provider");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("records.jsonl"),
+            "{\"ts\":1,\"account\":\"main\",\"title\":\"旧\",\"media_id\":\"M1\",\"action\":\"已推入\"}\n",
+        )
+        .unwrap();
+        let rows = state.records_read().unwrap();
+        assert_eq!(rows.len(), 1, "旧正本应被读出");
+        // 迁移后 store 里已有正本
+        assert!(state.records.load().unwrap().is_some());
+        // 再读走 store，不再依赖旧文件
+        std::fs::remove_file(legacy_dir.join("records.jsonl")).unwrap();
+        assert_eq!(state.records_read().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_accounts_migrate_into_store() {
+        let (tmp, state) = setup();
+        let legacy_dir = tmp.path().join("state/provider/accounts");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("main.json"),
+            r#"{"app_id":"wx1","app_secret":"s"}"#,
+        )
+        .unwrap();
+        let map = state.accounts_read().unwrap();
+        assert_eq!(map.get("main").unwrap().app_id, "wx1");
+        assert!(state.accounts.load().unwrap().is_some(), "迁移后落 store");
     }
 
     #[test]

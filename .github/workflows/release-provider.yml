@@ -1,15 +1,49 @@
-# 发布 provider：推送 provider/* tag（如 provider/v0.1.0，由 qtcloud-devops release publish 创建）时，
-# 构建 Linux 二进制并挂到 GH Release。定位是本机/自托管服务端，只出 linux-x64；
-# crates.io 发布暂不做——依赖 qtcloud-media-cli 为 path 依赖，等 cli 侧库接口随版本对齐再议。
+# 发布 provider：推送 provider/* tag（如 provider/v0.1.0，由 qtcloud-devops release publish 创建）
+# 时，依次过质量门禁 → 版本校验 → 构建镜像推 ACR → terraform 部署 FC，
+# 并把 Linux 二进制挂到 GH Release（本机/自托管用，只出 linux-x64；
+# crates.io 发布暂不做——依赖 qtcloud-media-cli 为 path 依赖，等 cli 侧库接口随版本对齐再议）。
+#
+# 前置条件（手工备齐，流水线只推不建）：
+#   - ACR 仓库 quanttide/qtcloud-media-provider 已由主账号创建（PUBLIC）
+#   - OSS 状态桶 quanttide-terraform-state 已存在
+# 所需 secrets（org 级）：ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET /
+#   ALIYUN_ACR_USERNAME / ALIYUN_ACR_PASSWORD / ALIYUN_ACR_REGISTRY
 name: release-provider
 on:
   push:
     tags:
       - 'provider/*'
 
+env:
+  TF_VAR_region: cn-hangzhou
+  TF_VAR_environment: prod
+  TF_STATE_BUCKET: quanttide-terraform-state
+  TF_STATE_KEY: qtcloud-media/terraform.tfstate
+  ACR_NAMESPACE: quanttide
+
 jobs:
-  check:
+  quality-gate:
+    name: Fmt, Clippy & Test
     if: startsWith(github.ref, 'refs/tags/provider/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # 本地同款从严：fmt + clippy -D warnings 双绿，约等于 CI 绿
+      - name: cargo fmt
+        working-directory: src/provider
+        run: cargo fmt --check
+      - name: cargo clippy
+        working-directory: src/provider
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: src/provider
+        run: cargo test
+
+  check:
+    needs: quality-gate
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.value }}
@@ -25,6 +59,91 @@ jobs:
           V="${{ steps.version.outputs.value }}"
           grep -q "^version = \"${V}\"$" src/provider/Cargo.toml || { echo "Cargo.toml 版本与标签不一致"; exit 1; }
           grep -q "^## \[${V}\]" src/provider/CHANGELOG.md || { echo "CHANGELOG 缺 ${V} 小节"; exit 1; }
+
+  build-image:
+    name: Build & Push Image
+    needs: [quality-gate, check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve Image Tag
+        id: image
+        run: |
+          TAG="${GITHUB_REF_NAME#provider/}"
+          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_ACR_REGISTRY }}
+          username: ${{ secrets.ALIYUN_ACR_USERNAME }}
+          password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+
+      # 上下文是仓库根（provider 路径依赖 ../cli），Dockerfile 在 src/provider/
+      - name: Build and Push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: src/provider/Dockerfile
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ secrets.ALIYUN_ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/qtcloud-media-provider:${{ steps.image.outputs.tag }}
+            ${{ secrets.ALIYUN_ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/qtcloud-media-provider:latest
+
+  deploy:
+    name: Terraform Apply
+    needs: build-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ALICLOUD_ACCESS_KEY: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+      ALICLOUD_SECRET_KEY: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+      ALICLOUD_REGION_ID: cn-hangzhou
+      # 数据桶凭证注入函数环境变量 QTCLOUD_OSS_*（明文落 tfstate，后续换 FC 角色注入）
+      TF_VAR_oss_access_key_id: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+      TF_VAR_oss_access_key_secret: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Resolve Image Name
+        run: |
+          TAG="${GITHUB_REF_NAME#provider/}"
+          echo "TF_VAR_image=${{ secrets.ALIYUN_ACR_REGISTRY }}/${ACR_NAMESPACE}/qtcloud-media-provider:${TAG}" >> $GITHUB_ENV
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.15.8'
+
+      - name: Terraform Init
+        working-directory: manifests/terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ env.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ env.TF_STATE_KEY }}" \
+            -backend-config="region=${{ env.TF_VAR_region }}" \
+            -backend-config="access_key=${ALICLOUD_ACCESS_KEY}" \
+            -backend-config="secret_key=${ALICLOUD_SECRET_KEY}"
+
+      - name: Terraform Validate
+        working-directory: manifests/terraform
+        run: terraform validate -no-color
+
+      - name: Terraform Plan
+        working-directory: manifests/terraform
+        run: terraform plan -input=false -no-color -out=tfplan
+
+      - name: Terraform Apply
+        working-directory: manifests/terraform
+        run: terraform apply -input=false -no-color tfplan
 
   build-and-release:
     needs: check

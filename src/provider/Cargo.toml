@@ -2,7 +2,7 @@
 name = "qtcloud-media-provider"
 version = "0.1.0"
 edition = "2024"
-description = "量潮媒体云 provider：render / publish / 账号 / 主题 四动词薄服务，本地正本在 XDG"
+description = "量潮媒体云 provider：render / publish / 账号 / 主题 四动词薄服务，持久化经 store（file/oss），共享正本在 XDG"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
@@ -10,11 +10,16 @@ qtcloud-media-cli = { path = "../cli" }
 anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
+hmac = "0.12"
+httpdate = "1"
 reqwest = { version = "0.12", features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+sha1 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

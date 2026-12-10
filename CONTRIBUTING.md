@@ -1,0 +1,36 @@
+# CONTRIBUTING
+
+qtcloud-media 的贡献约定。数据纪律是硬约束，提交前对照；其余按需。
+
+## 数据纪律
+
+1. **必须用 OSS**：provider 的生产持久化只走对象存储驱动（`QTCLOUD_MEDIA_STORE_DRIVER=oss`，桶 `qtcloud-media-provider`，私有）；`file` 只给本地开发与测试。改数据 = 传对象，不发镜像版本
+2. **禁止 `tmp/`**：store 路径、seed 落盘、日志一律不进 `tmp/`——FC 容器只有 `/tmp` 可写，写进去实例回收即清空，等于没有持久化
+3. **禁止依赖 profile 等仓作为事实源**：事实只活在本仓与本仓的 OSS 桶；不写「事实源在 profile 仓」「改内容去别的仓改」这类约定，也不把其他仓的文件路径引进本仓文档
+4. **`data/` 是本地开发目录**：各 scope（`src/provider/data/`、`src/cli/data/` 等）的 `data/` 只放 `file` 驱动落盘的本地数据与临时数据，已在 `.gitignore` 过滤，不入库
+
+判据：同一份数据只活在一处——数据改了只动存储，代码改了才动镜像。
+
+## 运行与测试
+
+```bash
+cd src/provider
+cargo run        # 本地起服务（file 驱动，数据落 data/）
+cargo test       # store 双驱动、配置三段式、路由与错误形状
+
+# 本地检查从严，双绿约等于 CI 绿
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+
+cd ../cli && cargo test
+```
+
+## 发布
+
+版本号写在 `src/provider/Cargo.toml`（版本号不由 agent 决定），同步在 `src/provider/CHANGELOG.md` 加 `## [x.y.z]` 小节，然后：
+
+```bash
+qtcloud-devops release publish -v provider/vX.Y.Z -y
+```
+
+打 `provider/v*` 标签后流水线依次执行：质量门禁（fmt + clippy + test）→ 版本校验（Cargo.toml、CHANGELOG、标签三者同号）→ 镜像推 ACR → terraform 部署（数据桶 + FC）→ Linux 二进制挂 GH Release。

@@ -1,0 +1,13 @@
+# 镜像只装 cli + provider 两段源码，其余不进构建上下文
+.git
+.github
+**/target/
+data/
+src/studio/
+src/lite/
+docs/
+examples/
+manifests/
+**/node_modules/
+**/.dart_tool/
+**/.flutter-plugins*
