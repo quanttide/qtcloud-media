@@ -88,6 +88,7 @@ jobs:
           V="${V#v}"
           for d in dist/*/; do
             target=$(basename "$d")
+            target=${target#qtcloud-media-}
             for f in "$d"*; do
               ext=""; case "$f" in *.exe) ext=".exe";; esac
               mv "$f" "dist/qtcloud-media-cli-${V}-${target}${ext}"
