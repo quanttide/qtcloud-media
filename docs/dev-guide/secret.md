@@ -23,7 +23,7 @@ enc:v1:<nonce_b64>:<ciphertext_b64>
 
 读写按前缀分流：`enc:v1:` 开头走解密，其余按明文对象直读——旧存储不加任何处理即可读，配了密钥后由写入路径或启动封存转成密文。
 
-实现位置：加解密与格式在 `src/provider/src/crypto.rs`，读写分流与启动封存在 `src/provider/src/lib.rs` 的 `accounts_read`、`accounts_save`、`seal_accounts`。
+实现位置：加解密与格式在 `src/provider/internal/secret/secret.go`，读写分流与启动封存在 `src/provider/internal/api/state.go` 的 `accountsRead`、`accountsSave`、`sealAccounts`。
 
 ## 密钥管理
 
@@ -45,7 +45,7 @@ openssl rand -hex 32
 
 ## 核验
 
-`GET /health` 返回 `accounts_encrypted`（true 为密文存储），启动日志有 `secrets` 字段（`encrypted` / `plaintext`）。回归用 `cargo test`，覆盖加解密回环、篡改必失败、无钥拒启、错钥拒启、明文转密文与旧正本迁移加密。
+`GET /health` 返回 `accounts_encrypted`（true 为密文存储），启动日志有 `secrets` 字段（`encrypted` / `plaintext`）。回归用 `go test ./...`（`internal/secret` 与 `internal/api`），覆盖加解密回环、篡改必失败、无钥拒启、错钥拒启、明文转密文与旧正本迁移加密。
 
 ## 部署配置
 

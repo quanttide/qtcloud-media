@@ -40,7 +40,7 @@
 
 配套行为：front matter 本身是配置永远不进正文；预览把解析出的标题渲染在顶部；推送用标题做 title 参数，没标题拦下提示先定标题；「存为新草稿」默认拿标题当草稿名。
 
-已统一：CLI（`render.rs` 的 `split_title`）与 studio（`md.dart` 的 `parseArticle`）是同一条判据，provider 复用 CLI 引擎自然同源；CLI `article push --title` 可缺省（按规则从正文解析，解析不出才报错）。
+已统一：CLI（`render.rs` 的 `split_title`）与 studio（`md.dart` 的 `parseArticle`）是同一条判据；provider 不做排版，只收已渲染的 html，排版口径只在 CLI 与 studio 两处且规则同源。CLI `article push --title` 可缺省（按规则从正文解析，解析不出才报错）。
 
 ## 命令结构（CLI）
 

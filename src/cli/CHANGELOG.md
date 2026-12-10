@@ -5,6 +5,11 @@
 ### 新增
 
 - `account set`：录入/更新 provider 侧托管账号（`PUT /accounts/{name}`），AppSecret 只存 provider（store）不落本机；配完 `config set account <名>` 设为缺省
+- `account authorize`：打印第三方平台扫码授权链接（provider 侧配好 `QTCLOUD_MEDIA_COMPONENT_*` 后，公众号管理员点授权即可，AppSecret 不经过任何人）
+
+### 变更
+
+- `article push --remote` 改为本机渲染后提交 html（provider 不再做排版）：排版口径仍是 CLI 这一份引擎，服务端只收成品
 
 ## [0.2.0] - 2026-11-01
 

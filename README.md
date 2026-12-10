@@ -7,7 +7,7 @@
 | 路径 | 说明 |
 |------|------|
 | `src/cli` | 命令行工具（Rust）：Markdown → 公众号排版 → 草稿箱直出 |
-| `src/provider` | 数据面服务（Rust/axum）：render / publish / 账号 / 主题四动词，持久化经 store（file 本地 / oss 生产） |
+| `src/provider` | 数据面服务（Go）：账号托管（含扫码授权）/ 发布 / 记录 / 历史文章，持久化经 store（file 本地 / oss 生产）；排版在 CLI 与 studio 本地做 |
 | `src/studio` | 工作台（Flutter），初始化骨架 |
 | `docs/dev-guide` | 工作台交互设计说明（归属原则、工具带规矩） |
 | `examples/rednote` | 小红书图集生成器（模板 → HTML → PNG） |

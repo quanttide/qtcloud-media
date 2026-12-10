@@ -18,8 +18,9 @@
 
 ## 工作纪律
 
-- 构建与测试：`cd src/provider && cargo build && cargo test`；本地检查从严——`cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings` 双绿约等于 CI 绿
-- 持久化只经 `src/provider/src/store.rs`（file / oss 两驱动）；与 CLI 共用的草稿接力 meta、主题留 XDG，不进 store——两界划分见 CONTRIBUTING 数据纪律与 `src/provider/docs/dev-guide.md`
+- 构建与测试：`cd src/provider && go build ./... && go test ./...`；本地检查从严——`gofmt -l ./cmd ./internal` 无输出、`go vet ./...` 干净、`go test ./...` 全绿，三绿约等于 CI 绿
+- provider 不做排版：html 由 CLI（Rust 引擎）与 studio（Dart 同规则）本地渲染后提交，Go 侧不写第三份排版实现
+- 持久化只经 `src/provider/internal/store`（file / oss 两驱动）；与 CLI 共用的草稿接力 meta 留 XDG，不进 store——两界划分见 CONTRIBUTING 数据纪律与 `src/provider/docs/dev-guide.md`
 - 密钥只经环境变量注入（`QTCLOUD_OSS_*`、`QTCLOUD_MEDIA_*`），不写进代码、文档或提交历史
 - 发布走 `qtcloud-devops release publish -v provider/vX.Y.Z -y`，不手动打标签；workflow 不得手动触发
 - 各 scope 的 `data/` 是本地开发目录，已被 `.gitignore` 过滤，不提交

@@ -15,22 +15,22 @@ qtcloud-media 的贡献约定。数据纪律是硬约束，提交前对照；其
 
 ```bash
 cd src/provider
-cargo run        # 本地起服务（file 驱动，数据落 data/）
-cargo test       # store 双驱动、配置三段式、路由与错误形状
+go run ./cmd/qtcloud-media-provider   # 本地起服务（file 驱动，数据落 data/）
+go test ./...                        # 信封加密、配置三段式、第三方平台加解密与路由形状
 
-# 本地检查从严，双绿约等于 CI 绿
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+# 本地检查从严，三绿约等于 CI 绿
+test -z "$(gofmt -l ./cmd ./internal)"
+go vet ./...
 
 cd ../cli && cargo test
 ```
 
 ## 发布
 
-版本号写在 `src/provider/Cargo.toml`（版本号不由 agent 决定），同步在 `src/provider/CHANGELOG.md` 加 `## [x.y.z]` 小节，然后：
+版本号写在 `src/provider/CHANGELOG.md` 的 `## [x.y.z]` 小节（Go module 无版本字段；版本号不由 agent 决定），然后：
 
 ```bash
 qtcloud-devops release publish -v provider/vX.Y.Z -y
 ```
 
-打 `provider/v*` 标签后流水线依次执行：质量门禁（fmt + clippy + test）→ 版本校验（Cargo.toml、CHANGELOG、标签三者同号）→ 镜像推 ACR → terraform 部署（数据桶 + FC）→ Linux 二进制挂 GH Release。
+打 `provider/v*` 标签后流水线依次执行：质量门禁（gofmt 无差异 + go vet + go test）→ 版本校验（CHANGELOG 有小节）→ 镜像推 ACR（版本经 `-X main.version` 注入）→ terraform 部署（数据桶 + FC）→ Linux 二进制挂 GH Release。

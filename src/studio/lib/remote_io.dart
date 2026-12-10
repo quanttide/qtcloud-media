@@ -109,19 +109,17 @@ Future<Map<String, dynamic>> listArticles({
 Future<String> publishRemote({
   required String provider,
   required String account,
-  required String markdown,
+  required String html,
   required String title,
   String digest = '',
-  String? theme,
   String? draft,
 }) async {
   final body = <String, dynamic>{
     'account': account,
-    'markdown': markdown,
+    'html': html,
     'title': title,
     'digest': digest,
   };
-  if (theme != null && theme.isNotEmpty) body['theme'] = theme;
   if (draft != null && draft.isNotEmpty) body['draft'] = draft;
   final resp = await http
       .post(

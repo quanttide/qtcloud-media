@@ -249,7 +249,7 @@ class _ArticlePageState extends State<ArticlePage> {
       final result = await publishRemote(
         provider: r.provider,
         account: r.account,
-        markdown: _controller.text,
+        html: _html,
         title: title,
         draft: _draftName,
       );

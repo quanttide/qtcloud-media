@@ -190,6 +190,15 @@ enum AccountCmd {
         #[arg(long)]
         provider: Option<String>,
     },
+    /// 扫码授权：打印第三方平台授权链接，公众号管理员扫码后账号托管到 provider
+    ///（需 provider 侧已配 QTCLOUD_MEDIA_COMPONENT_*；令牌换发不需要 AppSecret）
+    Authorize {
+        /// 账号名（授权成功后以此名落库）
+        name: String,
+        /// provider 地址覆盖（缺省同上）
+        #[arg(long)]
+        provider: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -547,6 +556,16 @@ pub fn run() -> Result<()> {
                 println!("之后 `config set account {name}` 可把该账号设为缺省。");
                 Ok(())
             }
+            AccountCmd::Authorize { name, provider } => {
+                let base = crate::config::provider_base(provider.as_deref());
+                let url = format!("{base}/oauth/authorize/{name}");
+                println!("用浏览器打开下面链接，公众号管理员扫码确认授权：");
+                println!("{url}");
+                println!();
+                println!("授权成功后 provider 只保存刷新令牌（信封加密落盘），不保存 AppSecret。");
+                println!("若提示未配置第三方平台，先在 provider 侧配 QTCLOUD_MEDIA_COMPONENT_*。");
+                Ok(())
+            }
         },
         Cmd::Config { cmd } => match cmd {
             ConfigCmd::Set { key, value } => {
@@ -639,20 +658,17 @@ fn publish_remote(
 
     let account = crate::config::resolve_account(account)?;
     let base = crate::config::provider_base(provider);
-    let markdown = std::fs::read_to_string(input.path())
-        .with_context(|| format!("读取正文失败：{}", input.path().display()))?;
+    // 排版在本机做（provider 不再做排版）：同一份 render 引擎，单源不破
+    let html = render_file(input.path(), theme)?;
 
     let mut body = serde_json::json!({
         "account": account,
-        "markdown": markdown,
+        "html": html,
         "title": title,
         "digest": digest,
         "author": author,
         "source_url": source_url,
     });
-    if let Some(t) = theme {
-        body["theme"] = t.into();
-    }
     if let drafts::Input::Draft { name, .. } = input {
         body["draft"] = name.clone().into();
     }

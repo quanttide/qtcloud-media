@@ -1,7 +1,6 @@
 # 发布 provider：推送 provider/* tag（如 provider/v0.1.0，由 qtcloud-devops release publish 创建）
 # 时，依次过质量门禁 → 版本校验 → 构建镜像推 ACR → terraform 部署 FC，
-# 并把 Linux 二进制挂到 GH Release（本机/自托管用，只出 linux-x64；
-# crates.io 发布暂不做——依赖 qtcloud-media-cli 为 path 依赖，等 cli 侧库接口随版本对齐再议）。
+# 并把 Linux 二进制挂到 GH Release（本机/自托管用，只出 linux-x64）。
 #
 # 前置条件（手工备齐，流水线只推不建）：
 #   - ACR 仓库 quanttide/qtcloud-media-provider 已由主账号创建（PUBLIC）
@@ -23,24 +22,25 @@ env:
 
 jobs:
   quality-gate:
-    name: Fmt, Clippy & Test
+    name: Fmt, Vet & Test
     if: startsWith(github.ref, 'refs/tags/provider/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
         with:
-          components: rustfmt, clippy
-      # 本地同款从严：fmt + clippy -D warnings 双绿，约等于 CI 绿
-      - name: cargo fmt
+          go-version-file: src/provider/go.mod
+          cache-dependency-path: src/provider/go.sum
+      # 本地同款从严：gofmt 无差异 + go vet + test 三绿，约等于 CI 绿
+      - name: gofmt
         working-directory: src/provider
-        run: cargo fmt --check
-      - name: cargo clippy
+        run: test -z "$(gofmt -l ./cmd ./internal)"
+      - name: go vet
         working-directory: src/provider
-        run: cargo clippy --all-targets -- -D warnings
-      - name: cargo test
+        run: go vet ./...
+      - name: go test
         working-directory: src/provider
-        run: cargo test
+        run: go test ./...
 
   check:
     needs: quality-gate
@@ -54,11 +54,11 @@ jobs:
         run: |
           V="${GITHUB_REF_NAME#provider/}"
           echo "value=${V#v}" >> $GITHUB_OUTPUT
-      - name: validate version matches Cargo.toml and changelog
+      - name: validate version matches changelog
         run: |
           V="${{ steps.version.outputs.value }}"
-          grep -q "^version = \"${V}\"$" src/provider/Cargo.toml || { echo "Cargo.toml 版本与标签不一致"; exit 1; }
           grep -q "^## \[${V}\]" src/provider/CHANGELOG.md || { echo "CHANGELOG 缺 ${V} 小节"; exit 1; }
+          echo "版本单一事实源：CHANGELOG 小节 + tag；二进制版本经 -X main.version 注入"
 
   build-image:
     name: Build & Push Image
@@ -89,6 +89,8 @@ jobs:
         with:
           context: .
           file: src/provider/Dockerfile
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
           push: true
           provenance: false
           sbom: false
@@ -152,14 +154,25 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/provider/go.mod
+          cache-dependency-path: src/provider/go.sum
       - name: build release binary
         working-directory: src/provider
-        run: cargo build --release
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          V="${{ needs.check.outputs.version }}"
+          go build -trimpath -ldflags="-s -w -X main.version=${V}" \
+            -o qtcloud-media-provider ./cmd/qtcloud-media-provider
       - name: package
         working-directory: src/provider
         run: |
           V="${{ needs.check.outputs.version }}"
-          tar czf "qtcloud-media-provider-${V}-linux-x64.tar.gz" -C target/release qtcloud-media-provider
+          tar czf "qtcloud-media-provider-${V}-linux-x64.tar.gz" qtcloud-media-provider
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}

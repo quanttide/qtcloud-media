@@ -29,9 +29,8 @@ Future<Map<String, dynamic>> listArticles({
 Future<String> publishRemote({
   required String provider,
   required String account,
-  required String markdown,
+  required String html,
   required String title,
   String digest = '',
-  String? theme,
   String? draft,
 }) async => throw UnsupportedError('Web 端暂不支持远程推送');
