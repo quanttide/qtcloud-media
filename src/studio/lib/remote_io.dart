@@ -62,6 +62,49 @@ Future<List<String>> listAccounts(String provider) async {
   return (jsonDecode(resp.body) as List).cast<String>();
 }
 
+/// 录入/更新 provider 侧账号。成功返回 201，密钥只存 provider（store），
+/// studio 本地只留 provider 地址与账号名（studio.json）。
+Future<void> putAccount({
+  required String provider,
+  required String name,
+  required String appId,
+  required String appSecret,
+}) async {
+  final resp = await http
+      .put(
+        Uri.parse('$provider/accounts/$name'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'app_id': appId, 'app_secret': appSecret}),
+      )
+      .timeout(const Duration(seconds: 10));
+  if (resp.statusCode != 201) {
+    throw Exception('provider 返回 ${resp.statusCode}：${resp.body}');
+  }
+}
+
+/// 历史文章列表：{total, items:[{article_id,title,digest,publish_time,url}]}。
+Future<Map<String, dynamic>> listArticles({
+  required String provider,
+  required String account,
+  String source = 'draft',
+  int offset = 0,
+  int count = 20,
+}) async {
+  final uri = Uri.parse('$provider/articles').replace(
+    queryParameters: {
+      'account': account,
+      'source': source,
+      'offset': '$offset',
+      'count': '$count',
+    },
+  );
+  final resp = await http.get(uri).timeout(const Duration(seconds: 15));
+  if (resp.statusCode != 200) {
+    throw Exception('provider 返回 ${resp.statusCode}：${resp.body}');
+  }
+  return jsonDecode(resp.body) as Map<String, dynamic>;
+}
+
 /// 推送到 provider。返回「动作 media_id」一句话。
 Future<String> publishRemote({
   required String provider,

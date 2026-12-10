@@ -10,6 +10,22 @@ class RemoteSettings {
 Future<RemoteSettings?> loadSettings() async => null;
 Future<void> saveSettings(RemoteSettings s) async {}
 Future<List<String>> listAccounts(String provider) async => const [];
+
+Future<void> putAccount({
+  required String provider,
+  required String name,
+  required String appId,
+  required String appSecret,
+}) async => throw UnsupportedError('Web 端暂不支持');
+
+Future<Map<String, dynamic>> listArticles({
+  required String provider,
+  required String account,
+  String source = 'draft',
+  int offset = 0,
+  int count = 20,
+}) async => throw UnsupportedError('Web 端暂不支持');
+
 Future<String> publishRemote({
   required String provider,
   required String account,

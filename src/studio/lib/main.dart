@@ -8,6 +8,7 @@ import 'copy.dart'
 import 'drafts.dart'
     if (dart.library.js_interop) 'drafts_web.dart'
     if (dart.library.io) 'drafts_io.dart';
+import 'history_page.dart';
 import 'md.dart';
 import 'preview.dart'
     if (dart.library.js_interop) 'preview_web.dart'
@@ -62,7 +63,7 @@ class StudioApp extends StatelessWidget {
   }
 }
 
-/// 侧边导航壳：文章（现编辑页）/ 图文、视频（预留）/ 设置。
+/// 侧边导航壳：文章（现编辑页）/ 图文、视频（预留）/ 历史（平台侧文章）/ 设置。
 class StudioShell extends StatefulWidget {
   const StudioShell({super.key});
 
@@ -107,6 +108,10 @@ class _StudioShellState extends State<StudioShell> {
                 icon: Icon(Icons.videocam_outlined),
                 label: Text('视频'),
               ),
+              NavigationRailDestination(
+                icon: Icon(Icons.history_outlined),
+                label: Text('历史'),
+              ),
             ],
             trailing: Expanded(
               child: Align(
@@ -130,11 +135,12 @@ class _StudioShellState extends State<StudioShell> {
           const VerticalDivider(width: 1),
           Expanded(
             child: IndexedStack(
-              index: _settings ? 3 : _index,
+              index: _settings ? 4 : _index,
               children: [
                 ArticlePage(key: _articleKey),
                 const PlaceholderPage(title: '图文'),
                 const PlaceholderPage(title: '视频'),
+                const HistoryPage(),
                 const SettingsPage(),
               ],
             ),
