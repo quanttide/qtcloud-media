@@ -1056,7 +1056,7 @@ checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "qtcloud-media-cli"
-version = "0.2.0"
+version = "0.2.1-alpha.1"
 dependencies = [
  "agent-skills-rs",
  "anyhow",

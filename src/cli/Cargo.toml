@@ -1,6 +1,6 @@
 [package]
 name = "qtcloud-media-cli"
-version = "0.2.0"
+version = "0.2.1-alpha.1"
 edition = "2024"
 description = "量潮媒体云命令行工具：公众号排版与草稿箱直出"
 authors = ["QuantTide <opensource@quanttide.com>"]
