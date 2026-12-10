@@ -9,7 +9,9 @@ Future<String> runRednote(String draftName) async {
   final result = await Process.run(bin, ['note', 'export', draftName]);
   if (result.exitCode != 0) {
     final err = (result.stderr as String).trim();
-    throw Exception(err.isEmpty ? 'qtcloud-media rednote 退出码 ${result.exitCode}' : err);
+    throw Exception(
+      err.isEmpty ? 'qtcloud-media rednote 退出码 ${result.exitCode}' : err,
+    );
   }
   final pages = (result.stdout as String)
       .split('\n')
@@ -35,5 +37,7 @@ Future<String> _findBin() async {
       // 试下一个候选
     }
   }
-  throw Exception('未找到 qtcloud-media CLI（PATH 或 ~/.cargo/bin），先安装：cargo install qtcloud-media-cli');
+  throw Exception(
+    '未找到 qtcloud-media CLI（PATH 或 ~/.cargo/bin），先安装：cargo install qtcloud-media-cli',
+  );
 }

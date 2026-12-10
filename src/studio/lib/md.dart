@@ -188,8 +188,7 @@ ArticleSource parseArticle(String markdown) {
 }
 
 /// 解析 Markdown 为正文块（标题已按规则剔除，仅正文）。
-List<Block> parseMarkdown(String markdown) =>
-    parseArticle(markdown).blocks;
+List<Block> parseMarkdown(String markdown) => parseArticle(markdown).blocks;
 
 List<Block> _parseBlocks(String markdown) {
   final lines = markdown.replaceAll('\r\n', '\n').split('\n');
@@ -338,11 +337,8 @@ String blocksToHtml(List<Block> blocks, ThemeStyles t) =>
 
 /// 块列表 → 完整文章片段（含标题与外层 section）。推送正文由调用方
 /// 只取 [blocksToHtml]——公众号标题是独立字段，不进 content。
-String articleHtml(
-  List<Block> blocks,
-  ThemeStyles t, {
-  String? title,
-}) => '<section style="${t.wrapperStyle}">'
+String articleHtml(List<Block> blocks, ThemeStyles t, {String? title}) =>
+    '<section style="${t.wrapperStyle}">'
     '${title == null ? '' : titleHtml(title, t)}'
     '${blocksToHtml(blocks, t)}</section>';
 

@@ -12,8 +12,7 @@ import 'md.dart';
 import 'preview.dart'
     if (dart.library.js_interop) 'preview_web.dart'
     if (dart.library.io) 'preview_desktop.dart';
-import 'rednote_launcher.dart'
-    if (dart.library.io) 'rednote_launcher_io.dart';
+import 'rednote_launcher.dart' if (dart.library.io) 'rednote_launcher_io.dart';
 import 'remote.dart'
     if (dart.library.js_interop) 'remote_web.dart'
     if (dart.library.io) 'remote_io.dart';
@@ -236,9 +235,7 @@ class _ArticlePageState extends State<ArticlePage> {
     final title = _title ?? _draftName;
     if (title == null || title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('先定标题：正文写唯一一行一级标题，或开头 YAML 写 title:'),
-        ),
+        const SnackBar(content: Text('先定标题：正文写唯一一行一级标题，或开头 YAML 写 title:')),
       );
       return;
     }
@@ -370,9 +367,9 @@ class _ArticlePageState extends State<ArticlePage> {
     try {
       final out = await runRednote(name);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('小红书图集已生成：\n$out')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('小红书图集已生成：\n$out')));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(

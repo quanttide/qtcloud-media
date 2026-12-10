@@ -13,11 +13,7 @@ final _iframe = web.HTMLIFrameElement()
   );
 var _registered = false;
 
-Widget buildPreview(
-  List<Block> blocks,
-  ThemeStyles theme, {
-  String? title,
-}) {
+Widget buildPreview(List<Block> blocks, ThemeStyles theme, {String? title}) {
   if (!_registered) {
     _registered = true;
     ui_web.platformViewRegistry.registerViewFactory(
