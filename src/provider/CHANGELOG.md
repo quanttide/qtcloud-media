@@ -1,5 +1,19 @@
 # Changelog
 
+
+## [0.1.1-alpha.1] - 2026-12-10
+
+**Added**
+- 新增 provider 初始化对齐方案，涵盖 store 双驱动、三段式配置、JSON 错误处理与优雅关闭、部署链，以及特殊文件与 data/ 目录过滤
+
+**Changed**
+- 统一 CI Release 标题为 tag 名，与 studio、cli 命名规范对齐
+- 使用 dart format 格式化 studio 相关文件，并通过格式检查门禁
+- 刷新 provider 的 Cargo.lock 锁文件
+
+**Fixed**
+- 修复 release-cli 产物名重复携带 `qtcloud-media-` 前缀的问题
+- 补全 release-cli 的 GitHub Release 步骤，挂载三平台二进制产物，解决历史版本缺失 Release 的问题
 ## [Unreleased]
 
 ### 新增
