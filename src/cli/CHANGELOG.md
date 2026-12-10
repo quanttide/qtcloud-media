@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `account set`：录入/更新 provider 侧托管账号（`PUT /accounts/{name}`），AppSecret 只存 provider（store）不落本机；配完 `config set account <名>` 设为缺省
+
 ## [0.2.0] - 2026-11-01
 
 ### 新增

@@ -40,6 +40,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: NoteCmd,
     },
+    /// 账号：录入 provider 侧托管账号
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
     /// 连接设置：provider 与账号，配一次各命令共用
     Config {
         #[command(subcommand)]
@@ -166,6 +171,24 @@ enum NoteCmd {
         /// 输出目录，缺省：正文旁 `<名称>-rednote/`（草稿在草稿区旁）
         #[arg(short, long)]
         output: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// 录入/更新 provider 侧账号（PUT /accounts/{name}，AppSecret 只存 provider，本机不落盘）
+    Set {
+        /// 账号名（中英数字与连字符，与 provider 侧下拉名单同名）
+        name: String,
+        /// 公众号 AppID
+        #[arg(long)]
+        app_id: String,
+        /// 公众号 AppSecret
+        #[arg(long)]
+        app_secret: String,
+        /// provider 地址覆盖（缺省：环境变量 > `config set provider` > 本机 8787）
+        #[arg(long)]
+        provider: Option<String>,
     },
 }
 
@@ -498,6 +521,30 @@ pub fn run() -> Result<()> {
                     println!("{}", p.display());
                 }
                 println!("共 {} 页，按序号上传小红书即可。", paths.len());
+                Ok(())
+            }
+        },
+        Cmd::Account { cmd } => match cmd {
+            AccountCmd::Set {
+                name,
+                app_id,
+                app_secret,
+                provider,
+            } => {
+                let base = crate::config::provider_base(provider.as_deref());
+                let client = reqwest::blocking::Client::new();
+                let resp = client
+                    .put(format!("{base}/accounts/{name}"))
+                    .json(&serde_json::json!({ "app_id": app_id, "app_secret": app_secret }))
+                    .send()
+                    .with_context(|| format!("调用 provider 失败：{base}（服务起来了吗？）"))?;
+                let status = resp.status();
+                let text = resp.text().unwrap_or_default();
+                if !status.is_success() {
+                    bail!("provider 返回错误：{text}");
+                }
+                println!("{text}");
+                println!("之后 `config set account {name}` 可把该账号设为缺省。");
                 Ok(())
             }
         },
