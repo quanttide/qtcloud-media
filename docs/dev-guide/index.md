@@ -49,6 +49,7 @@
 - `article`（文章）：`render`（导出 html）、`push --platform wechat`（连接平台，原 publish）、`pull list|get`（从平台取回，原 history）、`draft list|new|show|delete`（工作区）
 - `note`（图文）：`export`（导出 png 图集，原 rednote）
 - `config`：`set account|provider`、`show`——连接配一次各命令共用（优先级：flag > 环境变量 > 配置文件）
+- 账号托管在 provider 侧，`app_secret` 落盘前经信封加密，方案见 [secret.md](./secret.md)
 - `skills`：技能管理
 - 平台轴目前只接 wechat，格式轴只接 html/png——轴已留好，未来平台（如 xiaohongshu）与新格式在对应动词下扩展
 

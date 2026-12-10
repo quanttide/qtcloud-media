@@ -19,7 +19,7 @@
 
 ### 新增
 
-- 账号表信封加密：AES-256-GCM，密钥走 `QTCLOUD_MEDIA_SECRET_KEY`（64 位 hex），store 落 `enc:v1:` 密文——盘/备份/桶对象单独失守拿不到 AppSecret；无 key 保持明文并警告（兼容旧存储），配 key 后启动即把残留明文就地转密文，密文无 key 或 key 不对拒绝启动；`/health` 新增 `accounts_encrypted`、启动日志新增 `secrets` 字段可核验
+- 账号表信封加密：AES-256-GCM，密钥走 `QTCLOUD_MEDIA_SECRET_KEY`（64 位 hex），store 落 `enc:v1:` 密文——盘/备份/桶对象单独失守拿不到 AppSecret；无 key 保持明文并警告（兼容旧存储），配 key 后启动即把残留明文就地转密文，密文无 key 或 key 不对拒绝启动；`/health` 新增 `accounts_encrypted`、启动日志新增 `secrets` 字段可核验；方案说明见 `docs/dev-guide/secret.md`
 
 ## [0.1.0] - 2026-10-31
 
