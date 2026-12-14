@@ -36,7 +36,7 @@ go test ./...                         # 信封加密、配置三段式、第三�
 
 ## 功能开关
 
-微信公众号相关能力默认**关闭**：`/publish`、`GET /articles`、`/articles/{id}`、`/oauth/authorize/{name}`、`/oauth/callback/{name}` 一律返回 503 `feature_disabled`。账号存取（`/accounts`）、发布记录（`/records`）、`/health` 不受影响，`/health` 的 `features.wechat` 报当前状态。
+微信公众号相关能力默认**关闭**：`/publish`、`GET /articles`、`/articles/{id}`、`/oauth/authorize/{name}`、`/oauth/callback/{name}` 一律返回 503 `feature_disabled`。账号存取（`/accounts`）、发布记录（`/records`）、`/healthz` 不受影响，`/healthz` 的 `features.wechat` 报当前状态。
 
 启用：
 
@@ -48,7 +48,7 @@ QTCLOUD_MEDIA_FEATURE_WECHAT=on go run ./cmd/qtcloud-media-provider
 
 ## 账号表加密
 
-账号（AppSecret 与刷新令牌）默认明文落 store（`file` 600 权限 / `oss` 私有桶 + 桶级 SSE）。配 `QTCLOUD_MEDIA_SECRET_KEY` 后升级为信封加密：AES-256-GCM 写入 `enc:v1:<nonce>:<密文>`，读时解密，启动时把残留明文就地转密文（幂等）；`/health` 的 `accounts_encrypted` 与启动日志的 `secrets` 字段可核验状态。方案细则见仓库 `docs/dev-guide/secret.md`。
+账号（AppSecret 与刷新令牌）默认明文落 store（`file` 600 权限 / `oss` 私有桶 + 桶级 SSE）。配 `QTCLOUD_MEDIA_SECRET_KEY` 后升级为信封加密：AES-256-GCM 写入 `enc:v1:<nonce>:<密文>`，读时解密，启动时把残留明文就地转密文（幂等）；`/healthz` 的 `accounts_encrypted` 与启动日志的 `secrets` 字段可核验状态。方案细则见仓库 `docs/dev-guide/secret.md`。
 
 钥匙与锁必须分居：key 不写进与数据同盘的 `CONFIG_PATH` 文件、不进 git、**不走 terraform**（tfstate 会存明文）——本机放 shell 启动环境，FC 放控制台环境变量。边界要诚实：它防盘/备份/桶对象单独失守，防不了运行时服务被攻破（调微信接口时明文必须在内存里）；泄露后的补救永远是公众号后台轮换 AppSecret。
 
@@ -79,7 +79,7 @@ qtcloud-media account authorize main      # 打印授权链接
 ## 验证
 
 ```bash
-curl -s localhost:8787/health
+curl -s localhost:8787/healthz
 # {"status":"ok","service":"qtcloud-media-provider","version":"dev","store":"file","accounts_encrypted":true,...}
 
 curl -s -X PUT localhost:8787/accounts/main \

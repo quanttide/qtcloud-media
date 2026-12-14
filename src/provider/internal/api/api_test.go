@@ -65,7 +65,7 @@ func TestHealthReportsStoreAndEncryption(t *testing.T) {
 		{hexKey, true},
 	} {
 		state := newTestState(t, tc.key)
-		rec := do(t, Router(state), http.MethodGet, "/health", "")
+		rec := do(t, Router(state), http.MethodGet, "/healthz", "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("health 状态码 %d", rec.Code)
 		}

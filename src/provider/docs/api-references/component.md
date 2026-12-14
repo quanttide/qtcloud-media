@@ -32,7 +32,7 @@
 
 ## 状态与错误
 
-- `/health` 的 `component.configured` 表示五项配置是否齐；`component.ticket` 表示是否已收到过 ticket
+- `/healthz` 的 `component.configured` 表示五项配置是否齐；`component.ticket` 表示是否已收到过 ticket
 - 未收到 ticket 时调授权入口会报 500：`尚未收到 component_verify_ticket`——第三方平台审核通过后微信才开始每 10 分钟推送，本地要在公网可达的地址上等它
 - 账号缺 `app_secret` 也没有 `refresh_token`，或托管账号但本服务未配第三方平台 → 500，错误信息会点明缺哪一项
 

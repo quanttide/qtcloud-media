@@ -8,7 +8,7 @@ import (
 // Router 路由表（Go 1.22+ 方法+路径模式）。
 func Router(s *State) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /accounts", s.handleListAccounts)
 	mux.HandleFunc("PUT /accounts/{name}", s.handlePutAccount)
 	mux.HandleFunc("POST /publish", s.handlePublish)

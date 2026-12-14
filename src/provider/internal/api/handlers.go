@@ -586,7 +586,7 @@ func (s *State) componentToken() (string, error) {
 	}
 	ticket := s.ticket()
 	if ticket == "" {
-		return "", fmt.Errorf("尚未收到 component_verify_ticket（第三方平台审核通过后微信每 10 分钟推送一次；本地调试可先看 /health 的 component.ticket）")
+		return "", fmt.Errorf("尚未收到 component_verify_ticket（第三方平台审核通过后微信每 10 分钟推送一次；本地调试可先看 /healthz 的 component.ticket）")
 	}
 	token, err := s.Comp.ComponentAccessToken(ticket)
 	if err != nil {

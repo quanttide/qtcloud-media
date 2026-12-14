@@ -47,4 +47,4 @@ qtcloud-devops release publish -v provider/vX.Y.Z -y
 
 打 `provider/v*` 标签后流水线依次：质量门禁（gofmt 无差异 + go vet + go test）→ 版本校验（CHANGELOG 有小节）→ 构建镜像推 ACR（版本经 `-X main.version` 注入）→ terraform 部署（数据桶 + FC 函数）→ Linux 二进制挂 GH Release。镜像仓、状态桶是前置资源，流水线只推不建。
 
-版本号只活在 `CHANGELOG.md` 与 tag（Go module 不带版本号字段）；`/health` 的 `version` 由构建期注入，源码跑出来是 `dev`。
+版本号只活在 `CHANGELOG.md` 与 tag（Go module 不带版本号字段）；`/healthz` 的 `version` 由构建期注入，源码跑出来是 `dev`。

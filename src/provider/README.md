@@ -13,7 +13,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 状态、版本、store 驱动、账号表是否加密、第三方平台是否就绪 |
+| GET | `/healthz` | 状态、版本、store 驱动、账号表是否加密、第三方平台是否就绪 |
 | POST | `/publish` | `{account, html, title, digest?, author?, source_url?, thumb_media_id?/thumb_data_b64?/thumb_url?, draft?}` → `{media_id, action}`；带 `draft` 走接力（有 media_id 时更新同一篇） |
 | GET | `/accounts` | 账号名列表（不回显密钥） |
 | PUT | `/accounts/{name}` | `{app_id, app_secret}` 手动录入，或 `{app_id, refresh_token}` 托管录入 |
@@ -61,7 +61,7 @@ QTCLOUD_MEDIA_STORE_DRIVER=oss go run ./cmd/qtcloud-media-provider   # 生产同
 ```bash
 gofmt -l ./cmd ./internal      # 应为空
 go vet ./... && go test ./...  # 门禁三件套
-curl -s localhost:8787/health  # version / store / accounts_encrypted
+curl -s localhost:8787/healthz  # version / store / accounts_encrypted
 curl -s localhost:8787/accounts
 curl -s localhost:8787/records
 ```

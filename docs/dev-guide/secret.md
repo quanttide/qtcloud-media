@@ -45,7 +45,7 @@ openssl rand -hex 32
 
 ## 核验
 
-`GET /health` 返回 `accounts_encrypted`（true 为密文存储），启动日志有 `secrets` 字段（`encrypted` / `plaintext`）。回归用 `go test ./...`（`internal/secret` 与 `internal/api`），覆盖加解密回环、篡改必失败、无钥拒启、错钥拒启、明文转密文与旧正本迁移加密。
+`GET /healthz` 返回 `accounts_encrypted`（true 为密文存储），启动日志有 `secrets` 字段（`encrypted` / `plaintext`）。回归用 `go test ./...`（`internal/secret` 与 `internal/api`），覆盖加解密回环、篡改必失败、无钥拒启、错钥拒启、明文转密文与旧正本迁移加密。
 
 ## 部署配置
 
